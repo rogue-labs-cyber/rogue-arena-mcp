@@ -28,8 +28,8 @@ File share completeness and organization. Real file servers have multiple shares
 
 **Per-user document seeding (logged-in workstations).** A real user's machine has documents — work artifacts, role-aligned drafts, hobby-related items, scattered notes. Empty desktops are obviously synthetic. For each machine where a user is `isActivelyLoggedIn: true`:
 
-1. Call `architect_files_get_seeding_context({ machines: [machine] })` once to pull the user's `filingHabits`, `workStyle`, `hobbies`, and `workplaceEvents.potentialFiles` hints.
-2. Call `architect_machine_list_files({ machines: [machine] })` and count files seeded under user-relevant paths (e.g., `C:\Users\{sam}\Desktop`, `Documents`, `Downloads`).
+1. Call `architect_files_read({ show: "context", machine })` once to pull the user's `filingHabits`, `workStyle`, `hobbies`, and `workplaceEvents.potentialFiles` hints.
+2. Call `architect_files_read({ show: "list", machine })` and count files seeded under user-relevant paths (e.g., `C:\Users\{sam}\Desktop`, `Documents`, `Downloads`).
 3. Score against threshold (default 20 user-relevant docs):
 
    | File count | Severity |
@@ -86,7 +86,7 @@ The validator gives honest scores, not nice ones — score inflation is the sing
 
 - Lead with data. No "Great news!" or "Looking good overall!" openers before the findings.
 - FAIL findings stay FAIL. Softeners like "minor," "probably fine," or "easy fix" shift classification without evidence.
-- "Roughly right" is not evidence. Call `architect_machine_get` on the DC, count actual users in createusers, and compare to the company size table with the exact number.
+- "Roughly right" is not evidence. Read the DC with `architect_read` `show: "machines"`, count actual users in createusers, and compare to the company size table with the exact number.
 - AD structure is the forensic backbone of every pentest scenario. Flat OUs, missing service accounts, and absent security groups are trivially unrealistic to anyone running `Get-ADUser` or `BloodHound`.
 
 ## Score Justification
@@ -114,11 +114,11 @@ If the "why not one lower" justification is missing, the score is one lower.
 
 Before scoring, prep the data the categories need:
 
-1. `architect_canvas_get_overview` for VLANs, machines, domains, and `resourceBudget`.
-2. `architect_canvas_get_context` for the intended size (`constraints`) and posture, and `architect_forest_get_events` for the industry and culture (`world.organization`: `sector`, `culture`); together they drive the Proportionality Principle.
-3. `architect_forest_get_events` for narrative (the dated `history`) + AD topology (`domainBackstories`, `crossDomainRelationships`).
-4. `architect_vlan_list` then `architect_vlan_get` (`vlans`, up to 20 per call) for each VLAN's domain, `aiNotes` and machines; users, OUs and security groups live in the DC's `CreateUsers`, `CreateOUs` and `CreateGroups` params.
-5. `architect_machine_get` on every DC and every file server (`machines` takes up to 50 per call). Count actual users from `CreateUsers` rather than estimating.
+1. `architect_read({ show: "overview" })` for VLANs, machines, domains, and `resourceBudget`.
+2. `architect_read({ show: "record" })` for the intended size (`constraints`) and posture, and `architect_read({ show: "forest" })` for the industry and culture (`world.organization`: `sector`, `culture`); together they drive the Proportionality Principle.
+3. The same `show: "forest"` answer for narrative (the dated `history`) + AD topology (`domainBackstories`, `crossDomainRelationships`).
+4. `architect_read({ show: "networks" })` for the list, then `architect_read({ show: "networks", network })` (up to 20 per call) for each VLAN's domain, `aiNotes` and machines; users, OUs and security groups live in the DC's `CreateUsers`, `CreateOUs` and `CreateGroups` params.
+5. `architect_read({ show: "machines", machine })` on every DC and every file server (`machine` takes up to 50 per call). Count actual users from `CreateUsers` rather than estimating.
 6. `discover_tools(search: "vulnerability state")` to audit attack-surface proportionality.
 
 Every one of the 7 categories must be evaluated. A category left unevaluated drops the score ceiling to 6 (per Score Ceiling Rules above). The orchestrator (SKILL.md) owns the consolidated report and verdict — this ref's job is the score, the findings, and the justification.

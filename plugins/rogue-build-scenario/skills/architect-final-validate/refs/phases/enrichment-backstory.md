@@ -24,18 +24,18 @@ See [shared-rules.md -- Backstory Event Categories](../shared-rules.md#backstory
 
 ## Machine Notes
 
-`architect_machine_update` with `aiNotes: "<annotation text>"` captures scenario intent and flow annotations — WHY a machine is configured a certain way. Example: `architect_machine_update({ machine, aiNotes: "This DC was the original domain controller before the merger; its GPOs still reflect the pre-acquisition policy set." })`
+An `architect_machine_set` `machines` row with `notes: "<annotation text>"` captures scenario intent and flow annotations — WHY a machine is configured a certain way. Example: `architect_machine_set({ machines: [{ name: "DC01", notes: "This DC was the original domain controller before the merger; its GPOs still reflect the pre-acquisition policy set." }] })`. A row for an existing machine needs only its `name` and the fields that change; `notes` replaces the machine's notes.
 
 ## Checklist
 
-1. Read the company — `architect_forest_get_events` (its `world`): the organization, its departments and dated history, and the roster.
+1. Read the company — `architect_read({ show: "forest" })` (its `world`): the organization, its departments and dated history, and the roster.
 2. Read forest topology — the same answer's `domainBackstories` and `crossDomainRelationships`.
 3. Shared VLAN events — `architect_vlan_manage_backstory({ vlan, bpData: { sharedEventPool } })` per VLAN.
 4. Individual events — `architect_machine_manage_backstory({ machine, userSamAccountName, bpData: { workplaceEvents, workplaceRelationships } })` per assigned user, written from the user's own context and the VLAN's shared events.
-5. Machine notes — `architect_machine_update` with `aiNotes: "<annotation>"` for key machines with scenario intent.
+5. Machine notes — `architect_machine_set` with a `machines` row (`name`, `notes: "<annotation>"`) for each key machine with scenario intent; one call takes them all.
 6. Verify shared events exist for every VLAN before proceeding to other enrichment sections.
 
 ## Constraints
 
-- Verify state via `architect_canvas_get_overview` after this phase completes.
+- Verify state via `architect_read({ show: "overview" })` after this phase completes.
 - For 5+ machines or 10+ users, confirm scope before generating — see [shared-rules.md -- Large Generation Confirmation Gate](../shared-rules.md#large-generation-confirmation-gate).

@@ -20,16 +20,16 @@ Before any check, load `refs/scenario-schema.md`. That file is the AUTHORITATIVE
 
 ## Pre-check: Canvas↔YML Reconciliation
 
-Call `architect_canvas_get_overview` + `architect_vlan_list` + `architect_machine_list`.
+Call `architect_read` with `show: "overview"`, then `show: "networks"` and `show: "machines"` (no network or machine named: every one as a summary).
 
 **New canvas (no VLANs/machines yet):** skip entity-existence checks. The implement step will create them from the YMLs. Continue to cross-phase consistency.
 
 **Canvas already has entities** (update mode or a partial build):
 
-- Every VLAN in `scenario_part1.yml` → `architect_vlan_list` must return it.
-- Every machine in `_part1.yml` → `architect_machine_list` must return it.
-- Every character in `_part2.yml` → `architect_machine_get` (`machines`: the owning machine, `includeBpContext: true`, which adds its user assignments) must return matching character data.
-- Every plugin mapping in `_part3.yml` → `architect_assigned_plugin_get` must return the assignment.
+- Every VLAN in `scenario_part1.yml` → `architect_read({ show: "networks" })` must return it.
+- Every machine in `_part1.yml` → `architect_read({ show: "machines" })` must return it.
+- Every character in `_part2.yml` → `architect_read({ show: "machines", machine: "<owning machine>", include: ["bpContext"] })` (`bpContext` adds its user assignments) must return matching character data.
+- Every plugin mapping in `_part3.yml` → `architect_read({ show: "plugins", machine, plugin })` must return the assignment.
 
 **On divergence,** bail:
 
@@ -51,7 +51,7 @@ Do NOT run the remaining checks against potentially-stale data.
 | Every workstation in `_part1.yml` has a character in `_part2.yml` | parse part1 + part2 | "Add a character for `<hostname>`, or remove the workstation from Phase 1" |
 | Every character's `machine` exists in `_part1.yml` | parse part1 + part2 | "Fix the hostname typo, or add the machine in Phase 1" |
 | Every plugin mapping in `_part3.yml` targets a machine/role declared in `_part1.yml` | parse part1 + part3 | "Fix the mapping target, or add the machine/role in Phase 1" |
-| Plugins referenced in `_part3.yml` exist in catalog | `architect_plugin_catalog_search` | "Fix plugin name, or swap to a catalog plugin" |
+| Plugins referenced in `_part3.yml` exist in catalog | `architect_catalog_search({ kind: "plugins", query })` | "Fix plugin name, or swap to a catalog plugin" |
 | Domain FQDNs in parts 1–3 are consistent and end in `.local` (or `null` for standalone) | parse all 3 YMLs | "Align the FQDN across files; lab domains use `.local`" |
 
 ## Report

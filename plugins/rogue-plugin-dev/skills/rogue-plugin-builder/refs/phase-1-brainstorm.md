@@ -166,7 +166,7 @@ If you can't tell from the intake, default to `application` and call it out so t
 
 ### Addon Config Samples (curated runtime config library)
 
-A plugin can ship a curated library of **Addon Config Samples** — named, annotated text blobs (JSON / Python / YAML / PowerShell / Bash / C# / plaintext) that are ready-to-deploy runtime configurations for the thing the plugin installs. They are NOT plugin parameters and NOT vault file uploads — they are first-class catalog content that downstream Claude sessions discover via `architect_plugin_catalog_*` and seed onto a target machine through one of the plugin's existing file-seeding parameters (typically a `stringBlock` param).
+A plugin can ship a curated library of **Addon Config Samples** — named, annotated text blobs (JSON / Python / YAML / PowerShell / Bash / C# / plaintext) that are ready-to-deploy runtime configurations for the thing the plugin installs. They are NOT plugin parameters and NOT vault file uploads — they are first-class catalog content that downstream Claude sessions discover via `architect_catalog_get` (`part: "full"` lists a plugin's samples, `part: "sample"` reads one) and seed onto a target machine through one of the plugin's existing file-seeding parameters (typically a `stringBlock` param).
 
 Use samples when the plugin installs a tool driven by a runtime config file with many proven variants (e.g., Ghosts JSON timelines for simulated user activity, Sysmon XML configs, Caldera adversary profiles, BloodHound queries, Suricata rule packs).
 
@@ -205,7 +205,7 @@ Keep it small. A scenario that needs 2 boxes to test should be 2 boxes — don't
 Before presenting the outline, confirm the platform plugins you're naming actually exist:
 
 1. Call `discover_tools(category: "ROGUE_ARCHITECT_BUILDER")` if not already loaded.
-2. For each platform plugin you reference (e.g., "join domain"), call `architect_plugin_catalog_search` with relevant keywords. The catalog runs in a canvas context: if it errors because no canvas is set, find one with `architect_canvas_list` and bind it with `rogue_set_canvas` — any of the user's canvases works for this read-only search, and phase 2 picks the real test canvas before anything is staged. If the user has no canvas yet, offer to create the project's test canvas now (`refs/platform-sync.md` → Canvas) and create it on their yes.
+2. For each platform plugin you reference (e.g., "join domain"), call `architect_catalog_search({ kind: "plugins", query })` with relevant keywords. The catalog runs in a canvas context: if it errors because no canvas is set, find one with `architect_canvas_list` and bind it with `rogue_set_canvas` — any of the user's canvases works for this read-only search, and phase 2 picks the real test canvas before anything is staged. If the user has no canvas yet, offer to create the project's test canvas now (`refs/platform-sync.md` → Canvas) and create it on their yes.
 3. Use the **exact catalog plugin name** in the outline. If a search returns nothing useful after 3 tries for the same capability, flag it: *"Couldn't find a 'X' plugin in the catalog — do you have one with a different name, or should we leave that machine without it?"*
 
 This step is cheap and prevents promising plugins that don't exist on the platform.

@@ -94,7 +94,7 @@ Reserve 75–80% of VMs for workstations; DCs + servers should use <= 25% of tot
 
 Disk defaults: DCs and servers get 60 GB; workstations and other machines get 40 GB.
 
-Some plugins may auto-set higher RAM/CPU on installation. Check `architect_canvas_get_budget` for actual usage.
+Some plugins may auto-set higher RAM/CPU on installation. Check `architect_read({ show: "budget" })` for actual usage.
 
 ## Hostname Rules (Critical)
 - Total hostname length MUST be <= 15 characters (NetBIOS limit for Windows)
@@ -121,7 +121,7 @@ Some plugins may auto-set higher RAM/CPU on installation. Check `architect_canva
 - Application Servers: Start at `.20`, increment sequentially
 - Workstations: Start at `.50`, increment sequentially
 
-**Static-IP subnet check.** When a plugin param sets the machine's own IP, call `architect_vlan_get` for the parent VLAN first and verify the IP belongs to `subnetCidr`. Read the param's description from the catalog before checking — if it indicates the IP targets a remote network (firewall rule, DNS forwarder, NAT destination, exploit hop target), skip the verification. Remote-network IPs are intentionally extra-VLAN.
+**Static-IP subnet check.** When a plugin param sets the machine's own IP, read the parent VLAN first with `architect_read({ show: "networks", network })` and verify the IP belongs to `subnetCidr`. Read the param's description from the catalog before checking — if it indicates the IP targets a remote network (firewall rule, DNS forwarder, NAT destination, exploit hop target), skip the verification. Remote-network IPs are intentionally extra-VLAN.
 
 ## Server File Paths
 
@@ -176,7 +176,7 @@ The machine should tell a story of who has been here and what they did over time
 - Department `headcount` values (the world record's `organization.departments`) MUST sum to the organization's `headcount` (+/-5% tolerance)
 - Example: If the organization's headcount is 1200, department headcounts must sum to 1140–1260
 - The organization's `headcount` is the whole company, not the lab: the lab's directory users (named roster people plus generated staff) fit `constraints.maxUsers`
-- Other organizations (`entities`: subsidiaries, partners, suppliers) are not departments; never add their staff to department headcounts
+- Other organizations (`organizations` rows of `architect_company_set`: subsidiaries, partners, suppliers) are not departments; never add their staff to department headcounts
 - Every employee belongs to exactly ONE department
 
 **Headcount Example (1200 employees):**
@@ -185,7 +185,7 @@ IT: 200, Finance: 150, HR: 100, Sales: 250, Legal: 50, Operations: 200, Engineer
 ### Quality Requirements
 - Name: 3+ characters
 - Purpose: min 50 chars, combining what the department does AND why
-- Head: the roster account of the department's head, an `addPeople` entry
+- Head: the roster account of the department's head, a `people` row of `architect_people_set`
 
 - BAD: "IT department handles technology"
 - GOOD: "IT Infrastructure team manages Active Directory, network security, endpoint protection, and EMR system administration for 450-bed hospital. Responsible for 24/7 uptime of critical medical systems and HIPAA compliance."
@@ -235,14 +235,14 @@ Every VLAN is assigned a zone. Zones drive firewall posture, trust direction, an
 
 **DMZ domain membership** is posture-dependent: HARDENED = standalone/workgroup only; STANDARD = may be domain-joined; NEGLECTED = likely domain-joined (never enforced separation).
 
-Zones are set once by the domains skill when the VLAN is created, written into the VLAN's `aiNotes` (`architect_vlan_add` takes no zone field). Enrichment does not re-assign zones — if a VLAN's `aiNotes` name no zone, halt and ask the user to pick one.
+Zones are set once by the domains skill when the VLAN is created, written into the VLAN's `notes` (`architect_network_set` takes no zone field; the read answers them as `aiNotes`). Enrichment does not re-assign zones — if a VLAN's `aiNotes` name no zone, halt and ask the user to pick one.
 
 ## Domain Relationship Vocabularies
 
 Two independent axes describe how domains relate. A single forest relationship (e.g., `acquisition`) can pair with any AD trust direction.
 
-- **`CrossDomainRelationshipType`** — business/forest relationship. Written by the domains skill via `architect_forest_manage`.
-- **`BlueprintDomainTrustEnum`** — AD trust direction at the network wiring layer. `architect_vlan_manage_connection` takes no trust input; its answer reports the pair's `domainTrust`, and `architect_forest_get_domain_trusts` reports the trusts that stand (a connection's own trust, or a parent-child trust the forest's domain names imply).
+- **`CrossDomainRelationshipType`** — business/forest relationship. Written by the domains skill via `architect_forest_set` (`trusts` rows, `type`).
+- **`BlueprintDomainTrustEnum`** — AD trust direction at the network wiring layer. `architect_firewall_set` takes no trust input; its answer reports each direction's `domainTrust`, and `architect_read({ show: "trusts" })` reports the trusts that stand (a connection's own trust, or a parent-child trust the forest's domain names imply).
 
 ### CrossDomainRelationshipType
 
@@ -323,7 +323,7 @@ The hub enforces a size limit per value (table below). A value over it is refuse
 1. **Author identity-bearing fields yourself.** Before dispatching any subagent, the orchestrator owns and writes:
    - CSV header rows (`01-header.csv`), always, from the plugin catalog.
    - Passwords, samAccountNames, character IDs, file paths, unique keys — taken from `implementation.yml` or deterministically generated.
-   - File metadata (the file's kind, which picks its write tool, plus `fileName`, `targetPath`, `summary` and `modifiedAt`, or `properties.modifiedAt` for a document, sheet or deck) for the file write tools (`architect_files_write_text` and the five others, for logs, documents, sheets, decks and mail).
+   - File metadata (the file's `path`, plus `summary` and `modifiedAt`) for `architect_text_write`, `architect_document_write`, `architect_sheet_write`, `architect_deck_write`, and `architect_log_write`, and a mail's `name`, `sentAt` and addresses for `architect_mail_write`.
 2. **Allocate the identifier namespace.** When multiple subagents contribute rows to one CSV or characters to one payload, the orchestrator slices the samAccountName / id space upfront and passes the allocated slice to each subagent. Subagents never see what another subagent wrote.
 3. **Check `.pushed` before planning.** If the artifact folder contains a zero-byte `.pushed` sentinel, the artifact is already on the hub. Skip.
 4. **Verify from disk after every subagent return.** Never trust subagent self-reports. Run: file exists, `wc -l` in range, content-policy scan (no `TODO` / `PLACEHOLDER` markers), CSV headers match catalog (if applicable), schema-shape check for named-sections.
@@ -354,9 +354,9 @@ Per-tool size limits:
 
 | Tool | Field | Limit |
 |---|---|---|
-| `architect_assigned_plugin_set_params` | each `params[].value` | 512,000 bytes |
-| `architect_files_write_text` and the other five file write tools | `content`, JSON stringified | 1,048,576 bytes |
-| `architect_forest_manage` | `addBackstories` and `addRelationships` together, JSON stringified | 512,000 bytes |
+| `architect_plugin_set` | each `settings[].value` | 512,000 bytes |
+| `architect_text_write`, `architect_document_write`, `architect_sheet_write`, `architect_deck_write`, `architect_log_write`, `architect_setting_file_write`, and `architect_mail_write` | the file's words (`content`, `sections`, `entries`, `sheets` or `slides`), JSON stringified | 1,048,576 bytes |
+| `architect_forest_set` | `domains`, `trusts`, `organizationalUnits` and `groups` together, JSON stringified | 512,000 bytes |
 | `architect_vlan_manage_backstory` | `bpData`, JSON stringified | 512,000 bytes |
 | `architect_machine_manage_backstory` (whole backstory, `bpData` only) | `bpData`, JSON stringified | 512,000 bytes |
 
@@ -370,12 +370,12 @@ When calling multiple MCP tools in sequence, batch-fetch their schemas with a si
 
 - debug-deploy: `discover_tools(category: "ROGUE_ARCHITECT_BUILDER", subcategory: "deploy")` for the deploy tools.
 
-**Plugin-catalog tool naming — `_get_example` vs `_get_addon_config_sample`.** These two are easy to confuse and serve different purposes:
+**Plugin catalog parts — `example` vs `sample`.** `architect_catalog_get`'s two parts are easy to confuse and serve different purposes:
 
-- `architect_plugin_catalog_get_example` — returns a plugin USAGE example from real scenarios (params + sibling plugins + machine context). Use when you're deciding "how do I wire this plugin into a machine?"
-- `architect_plugin_catalog_get_addon_config_sample({ sampleId })` — returns CONFIG content the plugin operates on at runtime (Ghosts timeline JSON, BloodHound query, C2 profile, etc.). Use when you've installed the plugin and need to fill one of its `stringBlock`-shaped runtime config params.
+- `architect_catalog_get({ part: "example", plugin })` — returns a plugin USAGE example from real scenarios (params + sibling plugins + machine context). Use when you're deciding "how do I wire this plugin into a machine?"
+- `architect_catalog_get({ part: "sample", sample })` — returns CONFIG content the plugin operates on at runtime (Ghosts timeline JSON, BloodHound query, C2 profile, etc.). Use when you've installed the plugin and need to fill one of its `stringBlock`-shaped runtime config params.
 
-`architect_plugin_catalog_list_full` surfaces the per-plugin `addonConfigSamples[{ sampleId, name, notes, language }]` summaries that `_get_addon_config_sample` resolves against. The `notes` field is the discovery surface — Claude reads it to pick the right sample. Samples are read-only on the architect side (authoring lives in the plugin-dev skill set).
+`architect_catalog_get` (`part: "full"`) surfaces the per-plugin `addonConfigSamples[{ sampleId, name, notes, language }]` summaries; `part: "sample"` takes one `sampleId` as its `sample`. The `notes` field is the discovery surface — Claude reads it to pick the right sample. Samples are read-only on the architect side (authoring lives in the plugin-dev skill set).
 
 ## Industry Regulatory Frameworks
 

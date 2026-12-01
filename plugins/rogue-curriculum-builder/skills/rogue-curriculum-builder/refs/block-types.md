@@ -1,6 +1,11 @@
 # Block Types Reference
 
-Every block tool (`curriculum_insert_block`, `curriculum_update_block`, `curriculum_bulk_insert_blocks`, `curriculum_bulk_update_blocks`) takes `blocks`: one flat list with one item per block. Each item carries an `id`, a short name that only links items (inserted blocks get their UUIDs from the curriculum service; an update item's `id` is the block's UUID). A block inside a tabbed widget tab or a column sets `parentId` to the container's `id` and `slot` to the tab (0-1) or column (0-based); a top-level block has neither. The tables below list each block's own fields beside those links.
+`curriculum_write` writes a chapter's (or CTF node's) blocks in one call: `curriculum_write({ chapter: "<chapter id>", content: [...] })`, or `node` in place of `chapter`. `content` is one flat list with one item per block, nested blocks too, and the call writes every item or none. An item's `id` says what it is:
+
+- **No `id`, or a short name** that only links items (such as a container its children name in `parentId`): a new block. New blocks go after the block named in `after`, or at the start, in the order sent, and get their UUIDs from the curriculum service.
+- **A block's UUID** (from `curriculum_read` with `show: "blocks"`): that block is replaced whole, wherever it stands. Send the whole block, not only the fields that change. A UUID the chapter does not hold is refused.
+
+A block inside a tabbed widget tab or a column sets `parentId` to the container's `id` and `slot` to the tab (0-1) or column (0-based); a top-level block has neither. The answer's `blocks` are the chapter's blocks as they now stand, and `written` lists each block sent with its id and whether it was added, changed or unchanged. The tables below list each block's own fields beside those links.
 
 ## Rich Text Block
 
@@ -181,7 +186,7 @@ Type value: `"fileDownload"`
 | type | `"fileDownload"` | Yes |
 | files | `Array` | Yes |
 
-`files` is `[{ mediaId: string, displayName?: string, caption?: string }]` — one or more downloadable artifacts the student should grab locally (config files, sample payloads, lab packets, scripts). Each entry references an existing item in the media library; pick IDs via `curriculum_search_media` / `curriculum_browse_media`, or upload net-new files with `curriculum_upload_media` (the `id` it answers is the `mediaId`). The block goes in with `curriculum_insert_block` like any other.
+`files` is `[{ mediaId: string, displayName?: string, caption?: string }]` — one or more downloadable artifacts the student should grab locally (config files, sample payloads, lab packets, scripts). Each entry references an existing item in the media library; pick IDs via `curriculum_read` (`show: "mediaSearch"` or `show: "mediaBrowse"`), or upload net-new files with `curriculum_upload_media` (the `id` it answers is the `mediaId`). The block goes in with `curriculum_write` like any other.
 
 ## Question Block
 
@@ -222,147 +227,94 @@ For `diagram_selection`, `image` is `{ kind: "inline", base64: string, mimeType:
 - Students click the hotspots they think are correct. Grading uses Jaccard similarity on selected region IDs (`|chosen ∩ correct| / |chosen ∪ correct|`).
 - `showHotspots: true` renders visible region outlines (pick-from-image mode, easier). Leave unset/false for blind hotspot hunting (harder).
 
-### MULTI_SELECT example via `curriculum_manage_questions`
+A question is written like any other block: the whole question, with its answers, pairs, items or regions, as one item of `curriculum_write`'s `content`. A new question has no block `id`; the answer's `written` list gives it its id. To change a question (add an option, reword a pair, reorder items, move a region, replace the image), send the block again with its `id`, whole, with the part changed. To delete a question, `curriculum_remove({ kind: "block", ids: ["<question block id>"] })`. Each answer, pair, item and region carries its own short `id`.
 
-Use for "select all that apply" questions. Create the empty shell, then add each option separately:
+### MULTI_SELECT example
+
+Use for "select all that apply" questions. Every option goes in the one block:
 
 ```json
-// 1. Create
 {
-  "chapterID": "abc-123",
-  "action": "create",
+  "type": "question",
   "questionType": "multi_select",
-  "questionText": "Which of these are enumeration tools? (Select all that apply.)"
+  "questionText": "Which of these are enumeration tools? (Select all that apply.)",
+  "answers": [
+    { "id": "a1", "text": "BloodHound", "correct": true },
+    { "id": "a2", "text": "Rubeus", "correct": false },
+    { "id": "a3", "text": "enum4linux", "correct": true }
+  ]
 }
-// Returns: { questionID: "..." }
-
-// 2. Add correct option
-{
-  "chapterID": "abc-123",
-  "action": "addOption",
-  "blockId": "...",
-  "text": "BloodHound",
-  "correct": true
-}
-
-// 3. Add incorrect option
-{
-  "chapterID": "abc-123",
-  "action": "addOption",
-  "blockId": "...",
-  "text": "Rubeus",
-  "correct": false
-}
-
-// 4. Repeat addOption for each option. At least one must have correct: true.
+// At least one answer must have correct: true.
 // Grading: Jaccard — |chosen ∩ correct| / |chosen ∪ correct|.
 ```
 
-### MATCHING example via `curriculum_manage_questions`
+### MATCHING example
 
-Use when content pairs naturally (term/definition, tool/purpose). Create the empty shell, then add each pair separately:
+Use when content pairs naturally (term/definition, tool/purpose). Every pair goes in the one block:
 
 ```json
-// 1. Create
 {
-  "chapterID": "abc-123",
-  "action": "create",
+  "type": "question",
   "questionType": "matching",
-  "questionText": "Match each enumeration tool with what it primarily enumerates."
+  "questionText": "Match each enumeration tool with what it primarily enumerates.",
+  "pairs": [
+    { "id": "p1", "leftText": "enum4linux", "rightText": "SMB shares & users" },
+    { "id": "p2", "leftText": "nmap --script smb-enum-shares", "rightText": "SMB share enumeration" }
+  ],
+  "distractors": ["Kerberos tickets"]
 }
-// Returns: { questionID: "..." }
+```
 
-// 2. Add a pair
+To fix a pair's wording, send the block again with its `id` and every pair, the one pair changed:
+
+```json
 {
-  "chapterID": "abc-123",
-  "action": "addPair",
-  "blockId": "...",
-  "leftText": "enum4linux",
-  "rightText": "SMB shares & users"
+  "id": "<question block id>",
+  "type": "question",
+  "questionType": "matching",
+  "questionText": "Match each enumeration tool with what it primarily enumerates.",
+  "pairs": [
+    { "id": "p1", "leftText": "enum4linux -a", "rightText": "SMB shares, users, and groups" },
+    { "id": "p2", "leftText": "nmap --script smb-enum-shares", "rightText": "SMB share enumeration" }
+  ],
+  "distractors": ["Kerberos tickets"]
 }
-
-// 3. Add additional pairs
-{
-  "chapterID": "abc-123",
-  "action": "addPair",
-  "blockId": "...",
-  "leftText": "nmap --script smb-enum-shares",
-  "rightText": "SMB share enumeration"
-}
-
-// 4. Update a pair if you need to fix wording
-{
-  "chapterID": "abc-123",
-  "action": "updatePair",
-  "blockId": "...",
-  "pairId": "<pair-uuid>",
-  "leftText": "enum4linux -a",
-  "rightText": "SMB shares, users, and groups"
-}
-
 // Grading: correctPairs / totalPairs. Each leftID matched with the rightID
 // belonging to the same pair counts as one correct match.
 ```
 
-### ORDERING example via `curriculum_manage_questions`
+### ORDERING example
 
-Use for sequential steps (kill chain, command pipeline, recipe). Create the empty shell, then add each item in the canonical correct order:
+Use for sequential steps (kill chain, command pipeline, recipe). List the items in the canonical correct order (the order sent IS the correct order):
 
 ```json
-// 1. Create
 {
-  "chapterID": "abc-123",
-  "action": "create",
+  "type": "question",
   "questionType": "ordering",
-  "questionText": "Place the Cyber Kill Chain phases in order."
+  "questionText": "Place the Cyber Kill Chain phases in order.",
+  "items": [
+    { "id": "i1", "text": "Reconnaissance" },
+    { "id": "i2", "text": "Weaponization" },
+    { "id": "i3", "text": "Delivery" },
+    { "id": "i4", "text": "Exploitation" }
+  ]
 }
-// Returns: { questionID: "..." }
-
-// 2. Add items in canonical order (the order added IS the correct order)
-{
-  "chapterID": "abc-123",
-  "action": "addItem",
-  "blockId": "...",
-  "itemText": "Reconnaissance"
-}
-// Returns: { itemId: "<item-uuid>" }
-
-// 3. Repeat addItem for Weaponization, Delivery, Exploitation, ...
-
-// 4. Reorder all items at once by passing the full itemIds[] array
-{
-  "chapterID": "abc-123",
-  "action": "reorderItems",
-  "blockId": "...",
-  "itemIds": ["<id-recon>", "<id-weapon>", "<id-deliver>", "<id-exploit>"]
-}
-
-// 5. Update an item label
-{
-  "chapterID": "abc-123",
-  "action": "updateItem",
-  "blockId": "...",
-  "itemId": "<item-uuid>",
-  "itemText": "Reconnaissance & footprinting"
-}
-
+// To reorder or relabel items later, send the block again with its id and
+// every item, in the new canonical order.
 // Grading: correctPositions / totalPositions. Each item placed in its
 // canonical slot counts.
 ```
 
-### DIAGRAM_SELECTION example via `curriculum_manage_questions`
+### DIAGRAM_SELECTION example
 
-Use for "click the X on this diagram" questions. Best for network diagrams, kill-chain visuals, ICS topology callouts. The image is attached inline as base64 on the question entity; only PNG and JPEG are accepted (SVG is rejected for security). Maximum image size is 500KB raw (~670KB base64). Regions are rectangles in normalized 0..1 coordinates.
+Use for "click the X on this diagram" questions. Best for network diagrams, kill-chain visuals, ICS topology callouts. The image is attached inline as base64 on the question block; only PNG and JPEG are accepted (SVG is rejected for security). Maximum image size is 500KB raw (~670KB base64). Regions are rectangles in normalized 0..1 coordinates.
 
 ```json
-// Create (image + at least one correct region inline)
 {
-  "chapterID": "abc-123",
-  "action": "create",
+  "type": "question",
   "questionType": "diagram_selection",
   "questionText": "Click each subnet that holds an internet-facing host.",
-  "imageBase64": "<base64 of PNG or JPEG, <=500KB raw>",
-  "mimeType": "image/png",
+  "image": { "kind": "inline", "base64": "<base64 of PNG or JPEG, <=500KB raw>", "mimeType": "image/png" },
   "regions": [
     {
       "id": "r1",
@@ -381,43 +333,8 @@ Use for "click the X on this diagram" questions. Best for network diagrams, kill
   ]
 }
 
-// Add a new hotspot to an existing diagram question
-{
-  "chapterID": "abc-123",
-  "action": "addRegion",
-  "blockId": "...",
-  "label": "Public Internet",
-  "shape": "rect",
-  "coords": { "x": 0.7, "y": 0.5, "w": 0.15, "h": 0.15 },
-  "isCorrect": false
-}
-
-// Update an existing hotspot label or correctness
-{
-  "chapterID": "abc-123",
-  "action": "updateRegion",
-  "blockId": "...",
-  "regionId": "<region-uuid>",
-  "label": "Perimeter Firewall",
-  "isCorrect": true
-}
-
-// Delete a hotspot
-{
-  "chapterID": "abc-123",
-  "action": "deleteRegion",
-  "blockId": "...",
-  "regionId": "<region-uuid>"
-}
-
-// Replace the diagram image (PNG or JPEG only)
-{
-  "chapterID": "abc-123",
-  "action": "updateImage",
-  "blockId": "...",
-  "imageBase64": "<base64 of new PNG or JPEG, <=500KB raw>",
-  "mimeType": "image/jpeg"
-}
+// To add, change or delete a hotspot, or replace the image, send the block
+// again with its id, its image and every region as they should stand.
 
 // Grading: Jaccard similarity on selected region IDs
 // = |chosen ∩ correct| / |chosen ∪ correct|.

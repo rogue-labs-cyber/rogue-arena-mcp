@@ -208,8 +208,9 @@ if ($HaveCodex) {
     if (Test-Path $PluginsDir) {
         New-Item -ItemType Directory -Force -Path $CodexSkills | Out-Null
         # Skills an earlier release installed that this one no longer ships
-        # (rogue-plugin-builder replaced the first two; rogue-maldev was removed).
-        foreach ($retired in @('rogue-plugin-brainstorm', 'rogue-plugin-develop', 'rogue-maldev')) {
+        # (rogue-plugin-builder replaced the first two; rogue-maldev, architect-implementor and
+        # architect-validator were removed, and the last two teach builder tools the hub no longer serves).
+        foreach ($retired in @('rogue-plugin-brainstorm', 'rogue-plugin-develop', 'rogue-maldev', 'architect-implementor', 'architect-validator')) {
             $retiredPath = Join-Path $CodexSkills $retired
             if (Test-Path $retiredPath) { Remove-Item -Recurse -Force $retiredPath }
         }

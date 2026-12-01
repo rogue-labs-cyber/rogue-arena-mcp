@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { homedir } from "node:os";
 import type { AuthProvider } from "./auth.js";
+import { credentialsFilePath } from "./credential-store.js";
 import type { HubClient } from "./hub-client.js";
 import { describeHubFailure } from "./hub-errors.js";
 import { resolveMachineReference } from "./machine-reference.js";
@@ -114,7 +115,8 @@ function serializeScriptRun(state: ScriptRunState): Record<string, unknown> {
 }
 
 // ── Path validation ─────────────────────────────────────────────────
-const DENIED_DIRECTORIES = [
+/** Home folder entries that hold credentials, agent configs or history; no local tool reads or writes them. */
+const DENIED_HOME_ENTRIES = [
   ".ssh",
   ".aws",
   ".gnupg",
@@ -131,6 +133,9 @@ const DENIED_DIRECTORIES = [
   ".netrc",
   ".env",
   ".claude",
+  ".claude.json",
+  ".codex",
+  ".git-credentials",
   ".local/share/keyrings",
   ".azure",
   ".vault-token",
@@ -139,7 +144,40 @@ const DENIED_DIRECTORIES = [
   ".bash_history",
   ".zsh_history",
   ".node_repl_history",
-].map((dir) => path.join(homedir(), dir));
+];
+
+/** .env, .env.local, .envrc and the like hold secrets wherever they sit. */
+const ENV_FILE_NAME = /^\.env/i;
+
+/** A realpath failure for a part that is missing or cannot be walked; the OS cannot follow a link there either. */
+function isUnresolvable(error: unknown): boolean {
+  if (!(error instanceof Error) || !("code" in error)) return false;
+  return ["ENOENT", "ENOTDIR", "EACCES", "EPERM", "ELOOP"].some((code) => code === error.code);
+}
+
+/** The path with every link in its reachable part followed; the rest is kept as written. */
+function realpathOfReachable(target: string): string {
+  const unresolved: string[] = [];
+  for (let current = target; ; current = path.dirname(current)) {
+    try {
+      return path.join(fs.realpathSync(current), ...unresolved);
+    } catch (error: unknown) {
+      if (!isUnresolvable(error) || path.dirname(current) === current) throw error;
+      unresolved.unshift(path.basename(current));
+    }
+  }
+}
+
+/**
+ * Each denied path as written and with its links followed. Built on every call, so a linked home
+ * folder, a dotfile manager's links and folders made after start-up all count.
+ */
+function deniedPaths(): string[] {
+  const entries = DENIED_HOME_ENTRIES.map((entry) => path.join(homedir(), entry));
+  const credentialsFile = credentialsFilePath(process.env);
+  if (credentialsFile) entries.push(credentialsFile);
+  return entries.flatMap((entry) => [entry, realpathOfReachable(entry)]);
+}
 
 function validateLocalPath(rawPath: string, operation: "read" | "write"): string {
   const resolved = path.resolve(rawPath);
@@ -150,31 +188,21 @@ function validateLocalPath(rawPath: string, operation: "read" | "write"): string
   }
 
   // Follow symlinks to get the true filesystem path — prevents symlink bypass of denylist
-  let realPath: string;
-  if (operation === "read") {
-    // For reads, the file must exist to resolve symlinks
-    try {
-      realPath = fs.realpathSync(resolved);
-    } catch {
-      // File doesn't exist yet — use resolved path (will fail at read time anyway)
-      realPath = resolved;
-    }
-  } else {
-    // For writes, resolve as much of the parent path as possible
-    try {
-      const parentReal = fs.realpathSync(path.dirname(resolved));
-      realPath = path.join(parentReal, path.basename(resolved));
-    } catch {
-      realPath = resolved;
-    }
-  }
+  // A write keeps its own name: the download renames onto it, which replaces a link there instead of following it.
+  const followed = realpathOfReachable(resolved);
+  const realPath =
+    operation === "read" ? followed : path.join(realpathOfReachable(path.dirname(resolved)), path.basename(resolved));
 
-  // Reject paths inside sensitive directories (case-insensitive for macOS APFS/HFS+)
-  const realPathLower = realPath.toLowerCase();
-  for (const denied of DENIED_DIRECTORIES) {
-    const deniedLower = denied.toLowerCase();
-    if (realPathLower === deniedLower || realPathLower.startsWith(deniedLower + path.sep)) {
-      throw new Error(`Access denied — ${operation} not allowed in ${denied}`);
+  // Reject denied paths and .env files as given, where the call lands, and with every link followed
+  // (case-insensitive for macOS APFS/HFS+)
+  const denied = deniedPaths();
+  for (const candidate of [resolved, realPath, followed]) {
+    const lower = candidate.toLowerCase();
+    const hit = ENV_FILE_NAME.test(path.basename(candidate))
+      ? ".env files"
+      : denied.find((entry) => lower === entry.toLowerCase() || lower.startsWith(entry.toLowerCase() + path.sep));
+    if (hit) {
+      throw new Error(`Access denied — ${operation} not allowed in ${hit}`);
     }
   }
 
@@ -328,9 +356,9 @@ export const LOCAL_TOOLS: LocalToolDefinition[] = [
       "Starts the transfer in the background and returns immediately with a transferId. " +
       "Poll architect_transfer_status every 10-15 seconds; cancel via architect_transfer_cancel. " +
       "**Uploading a file is not sufficient to deliver it to the VM.** After uploading, apply the \"File Copy\" plugin so the file lands on the target at deploy time: " +
-      "1. architect_plugin_catalog_search({ searchTerm: \"file copy\" }) → find the File Copy plugin (exact name match surfaces it first). " +
-      "2. architect_assigned_plugin_add with machine (the machine's name or id) and pluginId (that catalog plugin's id). " +
-      "3. architect_assigned_plugin_set_params with plugin (the applied plugin's name or id; add machine when the name alone does not say which) and params, one { parameterFieldName, value } per field, each value a string: source (forward-slash vault path, e.g. \"C:/Users/jsmith/Desktop/report.xlsx\"), destination (target VM path), isFolder, copyContentsOfFolder. " +
+      "1. architect_catalog_search({ kind: \"plugins\", query: \"file copy\" }) → find the File Copy plugin (exact name match surfaces it first) and its id. " +
+      "2. architect_plugin_set with machine (the machine's name or id), a plugins row { catalogPlugin, as } (catalogPlugin: that catalog plugin's id; as: its name on this machine), " +
+      "and in the same call one settings row { plugin, name, value } per setting (plugin: the name sent in as; name: the setting; each value a string): source (forward-slash vault path, e.g. \"C:/Users/jsmith/Desktop/report.xlsx\"), destination (target VM path), isFolder, copyContentsOfFolder. " +
       "Prefer folder-level delivery over per-file calls: upload a zip or use a trailing-slash source with isFolder=\"true\" and copyContentsOfFolder=\"true\" to copy an entire directory (e.g. all files on Desktop) in one plugin rather than one plugin per file.",
     inputSchema: {
       type: "object" as const,

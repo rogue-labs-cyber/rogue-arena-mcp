@@ -226,7 +226,7 @@ Trigger this step when the plugin's params reference something a *different* plu
 
 Workflow:
 
-1. Use `architect_plugin_catalog_search` to find candidates by topic/keyword (e.g., "domain controller", "wireguard").
+1. Use `architect_catalog_search({ kind: "plugins", query })` to find candidates by topic/keyword (e.g., "domain controller", "wireguard").
 2. Use `plugin_dev_get` on each candidate to discover its params.
 3. Identify the param on the parent that produces the value the child consumes.
 4. Call `plugin_dev_create_parent_plugin` with `childMatchParamName` and `parentMatchParamName` set to the matching pair. It declares that this plugin depends on that parent; it does not create a plugin. The backend will auto-link runtime instances when their values match.
@@ -270,7 +270,7 @@ Or for a param-driven mapping:
 |------|-------------|
 | `plugin_dev_get_compatible_templates` | Before narrowing OS template selection — returns available + currently selected |
 | `plugin_dev_set_compatible_templates` | Bulk-replace the compatible templates list |
-| `architect_plugin_catalog_search` | Discover candidate parent plugins by keyword/topic |
+| `architect_catalog_search` (`kind: "plugins"`) | Discover candidate parent plugins by keyword/topic |
 | `plugin_dev_create_parent_plugin` | Declare this plugin is a child of another plugin (with optional match-param) |
 | `plugin_dev_delete_parent_plugin` | Remove a parent-plugin link (user's yes) |
 | `plugin_dev_create_automation` | Add an automation rule that stamps VLAN/Machine fields when the plugin runs |

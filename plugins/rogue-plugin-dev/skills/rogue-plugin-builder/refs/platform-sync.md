@@ -72,7 +72,7 @@ You create and find plugins yourself. Never ask the user to create plugins in th
 ### Create new plugins
 
 1. **Confirm the batch once.** One message listing every plugin you will create: display name, `pluginType`, `targetOS`, and its proposed compatible-OS set (Compatible-OS Mapping below). Phase 2 folds the test canvas into the same message. Creating is cheap and non-destructive; one yes covers the batch.
-2. **Create each plugin:** `plugin_dev_create` with `clientCommandId` (a fresh UUID per plugin; resend the same one to retry), `pluginName` (the `displayName`), `pluginDescription` (the `description`, max 600 chars), `pluginType`. It creates a new, empty, unpublished plugin owned by the user and returns `pluginId`, `replayed`, `note`. Leave the staff-only fields (`blockStudentAccessToMachine`, `blockStudentFromAccessingPlugin`, `whitelistDomains`) unset.
+2. **Create each plugin:** `plugin_dev_create` with `clientCommandId` (a fresh UUID per plugin; resend the same one to retry), `pluginName` (the `displayName`), `pluginDescription` (the `description`, max 600 chars), `pluginType`. It creates a new, empty, unpublished plugin owned by the user and returns `pluginId`, `replayed`, `note`. Leave the staff-only fields (`blockStudentAccessToMachine`, `blockStudentFromAccessingPlugin`) unset.
 3. **Save immediately.** Write `pluginId` into the matching `project.json` entry right away, then `plugin_dev_get(pluginId)` and save `vaultId` too, so the binding survives a crash.
 4. **Run the Push Loop** below for each new plugin.
 
@@ -84,7 +84,7 @@ If a session ends mid-batch, `plugin_dev_list` shows what was already created; a
 
 Propose which base VM templates each plugin should be compatible with, grouped by plugin `targetOS`, as part of the batch confirmation.
 
-- Scan the global template list with `architect_plugin_catalog_list_templates` (needs no `pluginId`; returns `id` / `templateName` / `operatingSystem` per template; filter with `operatingSystems`). It runs in a canvas context: if it errors because no canvas is set, bind one first (Canvas below). Valid OS values: `WindowsServer2022`, `Windows10`, `Windows11`, `DebianLinux`, `Kali`, `Ubuntu`, `UbuntuGUI`, `VyOS`, `OracleLinux9`.
+- Scan the global template list with `architect_catalog_search({ kind: "templates" })` (needs no plugin; returns `id` / `templateName` / `operatingSystem` per template; filter with `os`). It runs in a canvas context: if it errors because no canvas is set, bind one first (Canvas below). Valid OS values: `WindowsServer2022`, `Windows10`, `Windows11`, `DebianLinux`, `Kali`, `Ubuntu`, `UbuntuGUI`, `VyOS`, `OracleLinux9`.
 - Per-OS defaults: **linux plugins → the apt-based images** (`DebianLinux`, `Ubuntu`, `UbuntuGUI`, `Kali`); **windows plugins → the Windows images** (`WindowsServer2022`, `Windows10`, `Windows11`). Exclude `OracleLinux9` from the linux default (it is dnf/yum-based, not apt) and call that out so the user can add it back for a non-apt plugin. Exclude `VyOS` (a router OS) unless a plugin specifically targets it.
 - Present it as a lightweight yes/no (the binding plan was already confirmed at phase 1's Confirmation Gate):
   > "Compatible-OS set per plugin — good, or adjust?
@@ -101,10 +101,10 @@ With `discover_tools(category: "PLUGIN_DEV")` done, run these in order for each 
 1. **Metadata + body.** `plugin_dev_create` already set name, description, and type. For an adopted plugin, or when they change later, call `plugin_dev_update_metadata(pluginId, name, description, type)` and set all three (`name` is the `displayName`); if it rejects the plugin as not editable (published/cloning), skip that plugin and say so. Then `plugin_dev_update_yaml(pluginId, yamlCode: <the plugin's local ansible_run.yml>)` to push the body — at minimum the deploy-safe scaffold placeholder. An empty plugin body makes the first build error, so the platform plugin must carry at least the placeholder until the real tasks are written.
 2. **Compatible templates — get-before-set is required.**
    - `plugin_dev_get_compatible_templates(pluginId)` returns `availableTemplates` + `selectedTemplateIds` for this plugin.
-   - Map the user-approved OS choices to template IDs by cross-referencing the `architect_plugin_catalog_list_templates` output (`id` / `templateName` / `operatingSystem`), keeping only IDs that also appear in this plugin's `availableTemplates`. When several templates share an OS, disambiguate by exact `templateName`.
+   - Map the user-approved OS choices to template IDs by cross-referencing the `architect_catalog_search` `kind: "templates"` output (`id` / `templateName` / `operatingSystem`), keeping only IDs that also appear in this plugin's `availableTemplates`. When several templates share an OS, disambiguate by exact `templateName`.
    - If the matched set is empty, do NOT call set — surface the plugin, its actual `availableTemplates`, and the approved OS set, and ask the user to pick from what this plugin offers.
    - `plugin_dev_set_compatible_templates(pluginId, templateIds: <the matched IDs>)` is a strict **bulk replace** that 400s on unknown IDs, so only ever pass IDs sourced from this plugin's `availableTemplates`. If it 400s, re-fetch `get_compatible_templates` once and remap; if it 400s again, or the remap is empty or ambiguous, stop and surface `availableTemplates` to the user rather than retrying.
-3. **Params — `plugin_dev_add_param` for every declared param** (Param Push Mapping below). `add_param` is additive, so add only params not already in the `parameters` list `plugin_dev_get` returned (avoids duplicates on a re-run). This MUST happen before the test scenario is staged — `architect_assigned_plugin_add` can't parameterize a plugin whose params don't exist on the platform.
+3. **Params — `plugin_dev_add_param` for every declared param** (Param Push Mapping below). `add_param` is additive, so add only params not already in the `parameters` list `plugin_dev_get` returned (avoids duplicates on a re-run). This MUST happen before the test scenario is staged — `architect_plugin_set` can't set a setting a plugin does not have on the platform.
 4. **Addon samples — `plugin_dev_add_addon_config_sample` for every sample** when `addonConfigSamples` is present. Walk the array in order: `pluginId`, `name`, `notes`, `language`, `code` (empty string is fine at first; phase 2 fills it in), `sortOrder`. Also additive, so add only samples not already on the plugin; save each returned `sampleId` back to the matching `project.json` entry. Samples push regardless of canvas staging — downstream sessions discover them via the catalog as soon as they exist.
 5. **Confirm:**
    > "Created <N> plugin(s) and set description, type, compatible OS templates, and parameters. Refresh the UI to see them."
@@ -145,14 +145,14 @@ You find or create the canvas yourself. Never ask the user for a canvas ID.
 2. **Find** — `architect_canvas_list` (the user's own canvases; optional literal `search` on the name) or `architect_canvas_list_team` (teammates' canvases). Take the obvious match (e.g. named after the project). Ask the user to choose only when several are plausible.
 3. **Create** — when none fits: `architect_canvas_create` with `clientCommandId` (fresh UUID), `name` (e.g. `<project-name> test`), optional `shortDescription` and `description`. It finishes in the background: it answers the action's `id`; follow it with `architect_canvas_action_status` (that `id` as `requestId`) until `status` is `succeeded`, then take `result.canvasVersionId`.
 4. **Bind and save** — `rogue_set_canvas(canvasVersionId)`, then save `canvasVersionId` to the project-level `project.json`.
-5. **Read before mutating** — `architect_canvas_get_overview()`, so you don't double-create entities already on the canvas.
+5. **Read before mutating** — `architect_read({ show: "overview" })`, so you don't double-create entities already on the canvas.
 
 ## Apply the Plan
 
 `architect_canvas_apply_plan` (no input; acts on the active canvas). You call it; the user never has to click Apply Plan.
 
 - It runs the canvas precheck first. On `applied=false` it returns blocking findings and changes nothing: fix them and call it again.
-- It is refused when nothing is pending; when an Oracle conversation staged the pending plan last (tell the user, and leave that plan for them to review and apply); or when the canvas changed while validating (re-read with `architect_canvas_get_overview`, apply again).
+- It is refused when nothing is pending; when an Oracle conversation staged the pending plan last (tell the user, and leave that plan for them to review and apply); or when the canvas changed while validating (re-read with `architect_read({ show: "overview" })`, apply again).
 - Applying publishes every pending draft on the canvas. If drafts you didn't stage are pending (for example a teammate's), name them and ask first.
 - **Applying does NOT build or provision VMs.** A build or redeploy is refused while changes are pending, so apply first.
 

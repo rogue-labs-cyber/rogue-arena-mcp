@@ -54,12 +54,12 @@ Write every relationship from:
 
 ## Checklist
 
-1. Read profiles — `architect_forest_get_events` (its `world`) for the organization, its departments and the roster.
+1. Read profiles — `architect_read({ show: "forest" })` (its `world`) for the organization, its departments and the roster.
 2. Read existing shared events — the backstory phase's staged `events.json` per VLAN (no tool reads the pool back). If events are missing, halt and direct to backstory first.
 3. Per-user relationships — `architect_machine_manage_backstory` with one `relationship` per call, per assigned user, each referencing shared events from step 2.
 4. Verify — count relationships per user against workStyle caps. Confirm at least one cross-VLAN relationship exists when multiple VLANs have users. Confirm cross-trust pairings when AD trusts exist.
 
 ## Constraints
 
-- Verify state via `architect_canvas_get_overview` after this phase completes.
+- Verify state via `architect_read({ show: "overview" })` after this phase completes.
 - For 10+ users, confirm scope before generating — see [shared-rules.md -- Large Generation Confirmation Gate](../shared-rules.md#large-generation-confirmation-gate).

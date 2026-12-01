@@ -14,8 +14,8 @@ The work spans three stages: (1) design forest topology with a rich dated histor
 Do not use TodoWrite during build execution. The gate sequence is the progress tracker.
 
 1. The forest story runs the full 3-phase generation process (CHRONICLE -> PORTRAITS -> AD MATERIALIZATION). Each phase feeds the next; partial generation produces thin downstream output.
-2. The forest story always uses a subagent (single call). VLAN purpose uses parallel subagents when 3+ VLANs exist; for 1-2 VLANs, the orchestrator may generate inline since parallelism savings don't justify dispatch overhead. The story goes through to `architect_forest_manage` (`world.organization` with its `history`, `addBackstories`, `addRelationships`); a VLAN's purpose and zone go through to `architect_vlan_add`'s `aiNotes`.
-3. `architect_forest_manage` replaces `world.organization` whole when it is sent: read the organization with `architect_forest_get_events` (its `world`), add the history entries, and send the whole organization back. `addBackstories` refuses a domain that already has one and `addRelationships` a pair that already exists; change those with `updateBackstories` and `updateRelationships` -- use them for ADD_VLAN.
+2. The forest story always uses a subagent (single call). VLAN purpose uses parallel subagents when 3+ VLANs exist; for 1-2 VLANs, the orchestrator may generate inline since parallelism savings don't justify dispatch overhead. The story goes through to `architect_company_set` (its `history` rows) and `architect_forest_set` (`domains` and `trusts` rows); a VLAN's purpose and zone go through to its `notes` in `architect_network_set`.
+3. The record tools change only what a call sends: a `history` row adds an entry (a row with a date the history holds changes that entry), a `domains` row whose `name` the forest holds changes that domain's story, and a `trusts` row whose `from` and `to` exist changes that trust. Nothing a call leaves out is touched, so ADD_VLAN sends only the new and changed rows.
 4. VLANs are containers for purpose and zone only (kept in their `aiNotes`). AD objects (OUs, groups, users) are configured later via DC plugin params (CreateOUs, CreateGroups, CreateUsers CSVs) after the DC machine is created.
 5. Budget, FQDN case, plugin provenance, and DC-first ordering rules live in the Gates section below.
 
@@ -23,7 +23,7 @@ History entries name 1-3 executives, quantify impact (dollar amounts, record cou
 
 ## Phase 1: Forest Topology
 
-> **Staging:** The forest story is staged per `refs/shared-rules.md` under `staging/forest/` as named sections: `history.json`, `backstories.json` and `relationships.json`, composed into one `architect_forest_manage` call as `world.organization.history` (merged into the organization read back from `architect_forest_get_events`), `addBackstories` and `addRelationships`. `updateBackstories` and `updateRelationships` are NOT staged — call directly with small payloads.
+> **Staging:** The forest story is staged per `refs/shared-rules.md` under `staging/forest/` as named sections: `history.json`, `backstories.json` and `relationships.json`, composed into `architect_company_set` `history` rows (`history.json`) and one `architect_forest_set` call: `backstories.json` as `domains` rows (with any OUs and groups a backstory names as `organizationalUnits` and `groups` rows) and `relationships.json` as `trusts` rows. Changes to a domain or trust that exists are NOT staged — send those rows directly with small payloads.
 
 ### Decision Heuristics
 
@@ -38,7 +38,7 @@ Translate the company narrative into domain topology:
 | Security incidents in history | Forensics OUs, incident response groups, trust downgrades |
 | `securityPosture` | See [shared-rules.md SS Security Posture](../../refs/shared-rules.md#security-posture) for how each posture shapes topology |
 
-Explicit user constraints (machine caps, domain limits) are hard limits. Single-domain scenarios run the full workflow with no cross-domain relationships (send no `addRelationships`).
+Explicit user constraints (machine caps, domain limits) are hard limits. Single-domain scenarios run the full workflow with no cross-domain relationships (send no `trusts` rows).
 
 ### History Guidelines
 
@@ -52,9 +52,9 @@ Kinds of entry: breach, scandal, merger, lawsuit, restructuring, expansion, layo
 
 The forest story is generated in three sequential phases. Each phase has one job.
 
-**Phase 1a: CHRONICLE (the dated history).** Write an interconnected corporate timeline as `world.organization.history` entries. Each entry has a `date` (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`) and a `text` (up to 1,000 characters) that names the executives involved, quantifies the impact, names the domains it touched, and refers back to the earlier entry it follows from.
+**Phase 1a: CHRONICLE (the dated history).** Write an interconnected corporate timeline as `history` rows of `architect_company_set`. Each entry has a `date` (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`) and a `text` (up to 1,000 characters) that names the executives involved, quantifies the impact, names the domains it touched, and refers back to the earlier entry it follows from.
 
-**Phase 1b: PORTRAITS (Domain Biographies).** Write the definitive profile of each AD domain as an `addBackstories` entry: `domainFQDN`, `uniqueCharacteristics` (full paragraph with acquisition history, legacy infrastructure, OU layout quirks, service account naming conventions, political dynamics), `primaryFunction`, `culturalNotes` (an empty string if none).
+**Phase 1b: PORTRAITS (Domain Biographies).** Write the definitive profile of each AD domain as a `domains` row of `architect_forest_set`: `name` (the domain's FQDN), `uniqueCharacteristics` (full paragraph with acquisition history, legacy infrastructure, OU layout quirks, service account naming conventions, political dynamics), `primaryFunction`, `culturalNotes` (an empty string if none).
 
 Specificity requirements for portraits -- pack with concrete, inventable details:
 - Naming conventions with prefixes: `gl-svc-*`, `svc-corp-*`, `CP-GRP-*`
@@ -80,7 +80,7 @@ Domain differentiation by archetype:
 
 ```json
 {
-  "domainFQDN": "research.meridian.local",
+  "name": "research.meridian.local",
   "uniqueCharacteristics": "Originally GeneLabs Inc., a 30-person genomics startup acquired in 2019 for their CRISPR platform. The domain preserves the original flat OU layout from pre-acquisition — IT has attempted three migration projects, each abandoned after the GeneLabs veterans threatened to walk. Service accounts use the old 'gl-svc-*' naming convention instead of the corporate 'SVC-' standard because the GeneLabs CTO negotiated AD independence as part of the acquisition terms. Houses the only air-gapped lab subnet (VLAN 847) and the sole remaining NetApp filer nobody can decommission. After the 2021 breach, trust was downgraded from bidirectional to selective.",
   "primaryFunction": "Clinical trial data management, genomics research computing, regulatory submission preparation",
   "culturalNotes": "Fiercely autonomous — the GeneLabs veterans see corporate IT as bureaucratic overhead. The VP of Research reports directly to the CEO, bypassing the CTO. Their Slack channel is called #the-island. New hires from corporate are called 'mainlanders' for their first year."
@@ -91,11 +91,11 @@ Domain differentiation by archetype:
 
 See [shared-rules.md SS Subagent Dispatch Pattern](../../refs/shared-rules.md#haiku-subagent-dispatch-pattern) for the canonical template shape.
 
-**Per-skill context block:** planned domains FQDNs, the organization as `architect_forest_get_events` returns it (with any history already written), target history length, the executives (account, name, title).
+**Per-skill context block:** planned domains FQDNs, the organization as `architect_read({ show: "forest" })` returns it (with any history already written), target history length, the executives (account, name, title).
 
-**Step 3 instruction:** "Follow the 3-phase generation process (CHRONICLE -> PORTRAITS -> AD MATERIALIZATION) and output JSON with `history` (the new history entries), `addBackstories`, `addRelationships` and `adArtifacts` (per domain: the OUs and groups Phase 1c names). Return ONLY JSON."
+**Step 3 instruction:** "Follow the 3-phase generation process (CHRONICLE -> PORTRAITS -> AD MATERIALIZATION) and output JSON with `history` (the new history entries, each `date` and `text`), `domains` (each `name`, `uniqueCharacteristics`, `primaryFunction`, `culturalNotes`), `trusts` (each `from`, `to`, `type`, `description`, `adImpact`) and `adArtifacts` (per domain: the OUs and groups Phase 1c names). Return ONLY JSON."
 
-After the subagent returns JSON, verify: all FQDNs lowercase and ending in `.local`, history entries name executives and refer back to earlier entries, no entry dated after the story clock's `today`, domain portraits include concrete specifics, each portrait has distinct personality. Then merge `history` into the organization and send `world` (`organization`), `addBackstories` and `addRelationships` to `architect_forest_manage` in one call; keep `adArtifacts` in the manifest.
+After the subagent returns JSON, verify: all FQDNs lowercase and ending in `.local`, history entries name executives and refer back to earlier entries, no entry dated after the story clock's `today`, domain portraits include concrete specifics, each portrait has distinct personality. Then send `history` as `architect_company_set` `history` rows, and `domains` and `trusts` to `architect_forest_set` in one call; keep `adArtifacts` in the manifest.
 
 ## Phase 2: VLAN Containers
 
@@ -114,13 +114,13 @@ Rules:
 - AD-enabled VLANs need at least 1 DC.
 - Show the math: `[DC:1 + servers:2 + ws:3 = 6] <= budget(8)`.
 - Print a budget allocation table before proceeding.
-- **Respect the server/workstation ratio from [shared-rules.md SS Server/Workstation Ratio](../../refs/shared-rules.md#serverworkstation-ratio-critical).** Sum workstations and servers across every VLAN, compute the ratio, and verify it matches the company size tier (70/30 for small, 75/25 for medium, 80/20 for large). If the draft distribution violates the ratio, redistribute before submitting to `architect_vlan_add`.
+- **Respect the server/workstation ratio from [shared-rules.md SS Server/Workstation Ratio](../../refs/shared-rules.md#serverworkstation-ratio-critical).** Sum workstations and servers across every VLAN, compute the ratio, and verify it matches the company size tier (70/30 for small, 75/25 for medium, 80/20 for large). If the draft distribution violates the ratio, redistribute before submitting to `architect_network_set`.
 
 Resource cost estimation defaults: Servers/DCs = 2GB RAM, 2 CPU cores; Workstations = 1GB RAM, 2 CPU cores; User-controllable machines = 6GB RAM, 4 CPU cores. If estimated totals exceed `resourceBudget.remaining`, reduce before proceeding.
 
 ### Plugin Resolution
 
-Search the catalog with max 2 broad `architect_plugin_catalog_search` calls for initial VLAN-to-category resolution. (Targeted per-plugin fallback lookups during machine build are governed by the machines phase and run up to 3 queries per missing plugin.) Match plugins to VLANs by category:
+Search the catalog with max 2 broad `architect_catalog_search` (`kind: "plugins"`) calls for initial VLAN-to-category resolution. (Targeted per-plugin fallback lookups during machine build are governed by the machines phase and run up to 3 queries per missing plugin.) Match plugins to VLANs by category:
 
 | Plugin Category | Target VLANs |
 |---|---|
@@ -133,11 +133,11 @@ Every VLAN receives at least 1 relevant plugin.
 
 ### Per-VLAN Build
 
-For each VLAN, write its purpose and zone as its `aiNotes`, then call `architect_vlan_add` with `nickname` and `aiNotes` (and `subnetCidr` when the user asked for an exact network).
+For each VLAN, write its purpose and zone as its notes, then send it as an `architect_network_set` `networks` row with `name` and `notes` (and `subnet` when the user asked for an exact network). One call takes every VLAN.
 
 The purpose (min 30 chars) includes: machine types, domain join status, communication patterns, business function with industry-specific apps, and security posture reality. Great purposes read like a sysadmin's honest assessment of a real network segment.
 
-`architect_vlan_add` takes no blueprint data: `aiNotes` is the VLAN's one free-text field. Put the purpose and zone first, then any other context worth keeping (design rationale, domain-specific quirks, backstory highlights).
+`architect_network_set` takes no blueprint data: `notes` (read back as `aiNotes`) is the VLAN's one free-text field. Put the purpose and zone first, then any other context worth keeping (design rationale, domain-specific quirks, backstory highlights).
 
 For 3+ VLANs, spawn haiku subagents in parallel -- one per VLAN. Their outputs are independent. See [shared-rules.md SS Subagent Dispatch Pattern](../../refs/shared-rules.md#haiku-subagent-dispatch-pattern) for the canonical template shape.
 
@@ -202,11 +202,11 @@ Machines (DC is item #1 in AD-enabled VLANs):
 
 ### Cross-Domain Relationships
 
-For multi-domain forests, describe how domains relate. Each relationship has: `fromDomain`, `toDomain`, `type`, `description`, `adImpact` (its effect on AD, as text).
+For multi-domain forests, describe how domains relate. Each relationship is a `trusts` row: `from`, `to`, `type`, `description`, `adImpact` (its effect on AD, as text).
 
 See [shared-rules.md SS Domain Relationship Vocabularies](../../refs/shared-rules.md#domain-relationship-vocabularies) for the canonical `CrossDomainRelationshipType` list and AD-direction defaults.
 
-For single-domain forests: send no `addRelationships`.
+For single-domain forests: send no `trusts` rows.
 
 ### VLAN Purpose and Zone Rules
 
@@ -228,31 +228,31 @@ Domain trust wiring (firewall rules, AD ports, VLAN connections, zone matrix) is
 
 Execution sequence:
 
-1. `architect_canvas_get_overview` -- read canvas state
-2. `architect_forest_get_events` -- read the company (its `world`: the organization, its history and the executives)
-3. `architect_vlan_delete` x N -- clear existing VLANs if starting fresh
+1. `architect_read({ show: "overview" })` -- read canvas state
+2. `architect_read({ show: "forest" })` -- read the company (its `world`: the organization, its history and the executives)
+3. `architect_remove({ kind: "network", names })` -- clear existing VLANs if starting fresh (a VLAN with a machine in it stays until its machines are removed)
 4. Decide `plannedDomains[]` -- FQDNs (lowercase, `.local` suffix) + purposes from company narrative
-5. Spawn subagent for the forest story, giving it `plannedDomains[]` -> `architect_forest_manage` (`world.organization` with the merged `history`, `addBackstories`, `addRelationships`, in one call)
-6. `architect_plugin_catalog_search` -- broad search for machine roles (max 2 calls)
+5. Spawn subagent for the forest story, giving it `plannedDomains[]` -> `architect_company_set` (the new `history` rows), then `architect_forest_set` (`domains` and `trusts` rows, in one call)
+6. `architect_catalog_search` (`kind: "plugins"`) -- broad search for machine roles (max 2 calls)
 7. Allocate machine budget across VLANs. Print budget table. Verify sum equals total.
-8. For each VLAN: write `aiNotes` (purpose, zone) -> `architect_vlan_add`. Use subagents for 3+ VLANs.
-9. `architect_vlan_list` -- read back the created VLANs (`id`, `nickname`) for the manifests
+8. For each VLAN: write its notes (purpose, zone) -> one `architect_network_set` call with a `networks` row per VLAN. Use subagents for 3+ VLANs.
+9. `architect_read({ show: "networks" })` -- read back the created VLANs (`id`, `nickname`) for the manifests
 10. Plan machine manifests per VLAN. Verify DC-first, plugin provenance, budget match.
-11. Verify state via `architect_canvas_get_overview` after this phase completes.
+11. Verify state via `architect_read({ show: "overview" })` after this phase completes.
 
 ## ADD_VLAN Workflow (Existing Canvas)
 
 Execution sequence:
 
-1. `architect_canvas_get_overview` -- read existing state
-2. `architect_forest_get_events` -- verify the world record has the organization (`world.organization`) and read the existing backstories
+1. `architect_read({ show: "overview" })` -- read existing state
+2. `architect_read({ show: "forest" })` -- verify the world record has the organization (`world.organization`) and read the existing backstories (`domainBackstories`)
 3. Decide new `plannedDomains[]` -- lowercase FQDNs ending in `.local`
-4. Spawn subagent -> `architect_forest_manage`: `addBackstories` for the new domains only, `addRelationships` for new pairs, `updateBackstories` / `updateRelationships` for existing ones, and the organization sent whole when the history grows
+4. Spawn subagent -> `architect_forest_set`: `domains` rows for the new domains, `trusts` rows for new pairs, and rows for existing ones carrying only what changes; `architect_company_set` `history` rows when the history grows
 5. Steps 6-11 same as CREATE workflow
 
 ## Gates
 
-**GATE 1: FQDN Case & Suffix.** All `domainFQDN` values are lowercase AND end in `.local`. Case-sensitive matching breaks on mixed case; non-`.local` suffixes are rejected by the server-side write boundary. Confirm both before calling any tool that accepts a domain FQDN.
+**GATE 1: FQDN Case & Suffix.** All domain names (`domains[].name`, a trust's `from` and `to`) are lowercase AND end in `.local`. Case-sensitive matching breaks on mixed case; non-`.local` suffixes are rejected by the server-side write boundary. Confirm both before calling any tool that accepts a domain FQDN.
 
 **GATE 2: Causality Chain.** Every history entry after the first refers back to an earlier entry in its text. Disconnected entries produce a timeline, not a story -- rewrite instead of shipping.
 
@@ -260,19 +260,19 @@ Execution sequence:
 
 **GATE 4: Budget Arithmetic.** VLAN machine allocations sum exactly to the total machine budget from `resourceBudget.quotas.maxMachines`. Print a budget table; fix any mismatch before proceeding.
 
-**GATE 5: Plugin Provenance.** Every `pluginId` comes from an `architect_plugin_catalog_search` result in this session. If the catalog response line is not citable, the ID is hallucinated.
+**GATE 5: Plugin Provenance.** Every catalog plugin id comes from an `architect_catalog_search` result in this session. If the catalog response line is not citable, the ID is hallucinated.
 
 **GATE 6: DC-First.** The Domain Controller is item #1 in every AD-enabled VLAN manifest -- it establishes the domain that all other machines join.
 
 ## Constraints
 
-- Maximum 2 broad `architect_plugin_catalog_search` calls for VLAN-to-category resolution. Per-plugin fallback during the machines phase runs up to 3 queries for that specific plugin (machines phase governs that).
-- Subagents generate the forest story and VLAN `aiNotes` per the Subagent Dispatch Pattern; the domains phase passes results through unchanged (`history` merged into `world.organization`, `addBackstories`, `addRelationships`, `aiNotes`).
+- Maximum 2 broad `architect_catalog_search` calls for VLAN-to-category resolution. Per-plugin fallback during the machines phase runs up to 3 queries for that specific plugin (machines phase governs that).
+- Subagents generate the forest story and VLAN `aiNotes` per the Subagent Dispatch Pattern; the domains phase passes results through unchanged (`history` rows, `domains`, `trusts`, `notes`).
 - Every VLAN gets at least 1 plugin and at least 1 machine.
-- The world record's organization must exist before generating the forest story (`architect_forest_get_events`, `world.organization`).
+- The world record's organization must exist before generating the forest story (`architect_read` `show: "forest"`, `world.organization`).
 - Subagent instructions include the path to `shared-rules.md` for size limits and naming conventions.
-- Verify state via `architect_canvas_get_overview` after this phase completes.
+- Verify state via `architect_read({ show: "overview" })` after this phase completes.
 - Flag unrealistic budgets (e.g., 3 AD-enabled VLANs with a budget of 4) before generating.
 - Only assign plugins that serve a real role on the VLAN -- skip force-fits.
 
-Final check: every domainFQDN lowercase and `.local`-suffixed, every pluginId from a catalog search this session, DC is item #1 in every AD-enabled VLAN.
+Final check: every domain name lowercase and `.local`-suffixed, every pluginId from a catalog search this session, DC is item #1 in every AD-enabled VLAN.

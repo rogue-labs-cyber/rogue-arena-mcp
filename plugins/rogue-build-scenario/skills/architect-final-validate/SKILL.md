@@ -48,12 +48,12 @@ Run all sections unconditionally, in order. Section 0.5 (mechanical precheck) is
 
 Before Section 1, stage the data multiple sections need. Each lookup runs once; sections reuse the cached result.
 
-1. **Canvas shape** — `architect_canvas_get_overview` for VLAN/machine counts and `resourceBudget`.
-2. **Machine roster** — `architect_machine_list` for the full machine list. (Overview returns counts, not the roster.)
-3. **DC roster + `CreateUsers` / `CreateOUs` / `CreateGroups` per domain** — for each domain, identify the DC machine(s) via `architect_machine_get`, then `architect_assigned_plugin_get_param` on the DC plugin's `CreateUsers`, `CreateOUs`, and `CreateGroups` params. Build three `{domain → list}` maps: users, OU distinguished-name paths, and group names. **Required for** §1.1 (Auto Login `username` → DC user resolution), §2 Checks 5 / 12 / 16 (assigned-user existence, plugin user resolution, samAccountName validity), and §2 Check 18 (plugin OU/group reference resolution).
-4. **Trust pairs** — `architect_forest_get_domain_trusts` to map cross-domain trust edges. Required for §1.1 cross-domain user resolution and §2 Check 4.
+1. **Canvas shape** — `architect_read({ show: "overview" })` for VLAN/machine counts and `resourceBudget`.
+2. **Machine roster** — `architect_read({ show: "machines" })` with no machine named, a page at a time (`limit`, `offset`; 50 by default), for the full machine list. (Overview returns counts, not the roster.)
+3. **DC roster + `CreateUsers` / `CreateOUs` / `CreateGroups` per domain** — for each domain, identify the DC machine(s) via `architect_read` `show: "machines"`, then read the DC plugin's `CreateUsers`, `CreateOUs`, and `CreateGroups` settings, one `architect_read({ show: "setting", machine, plugin, setting })` each. Build three `{domain → list}` maps: users, OU distinguished-name paths, and group names. **Required for** §1.1 (Auto Login `username` → DC user resolution), §2 Checks 5 / 12 / 16 (assigned-user existence, plugin user resolution, samAccountName validity), and §2 Check 18 (plugin OU/group reference resolution).
+4. **Trust pairs** — `architect_read({ show: "trusts" })` to map cross-domain trust edges. Required for §1.1 cross-domain user resolution and §2 Check 4.
 5. **IP → machine map** — while reading machines, build a static-IP-to-machine lookup. Required for §2 Check 13.
-6. **Cross-machine dependency edges** — while reading plugins for §1, capture each plugin's `crossMachineDependencies` array from `architect_assigned_plugin_get`. Build the edge set `{sourceMachine, sourcePlugin, targetMachine, targetPlugin}`. Required for §2 Check 17.
+6. **Cross-machine dependency edges** — while reading plugins for §1, capture each plugin's `crossMachineDependencies` array from `architect_read` `show: "plugins"`. Build the edge set `{sourceMachine, sourcePlugin, targetMachine, targetPlugin}`. Required for §2 Check 17.
 
 If any prep call fails, the dependent checks emit `WARN (UNVERIFIED)` for the affected machines and the audit continues.
 
@@ -84,20 +84,20 @@ This section narrows to **coupling** (orchestration plugins exist when their dat
 
 #### Setup
 
-Use the roster cached from §0. Call `architect_machine_get` with `machines` (up to 50 per call) and `includeBpContext: true`, which adds each machine's user assignments (`bpContext.assignments`).
+Use the roster cached from §0. Call `architect_read({ show: "machines", machine, include })` with `machine` naming up to 50 machines per call and `include: ["plugins", "params", "bpContext"]` (the list is exactly the parts answered); `bpContext` adds each machine's user assignments (`bpContext.assignments`).
 
-Plugin names are not hardcoded — resolve via `architect_plugin_catalog_search` at runtime to identify Auto Login, File Copy, Office install, Domain Join plugins for each OS family before walking the checklist.
+Plugin names are not hardcoded — resolve via `architect_catalog_search` (`kind: "plugins"`) at runtime to identify Auto Login, File Copy, Office install, Domain Join plugins for each OS family before walking the checklist.
 
 #### Per-Machine Checklist
 
 **For every machine on the canvas, walk this checklist top to bottom. Sampling is not validation — every machine, no exceptions.**
 
-1. **User assignment → Auto Login.** If `architect_machine_get` shows the machine has any user assignments (active *or* past profile in `bpContext.assignments`):
+1. **User assignment → Auto Login.** If the `machines` view shows the machine has any user assignments (active *or* past profile in `bpContext.assignments`):
    - **Must have one Auto Login plugin instance per assigned user** — active users and past-profile users each require a profile-creating login run.
    - Each Auto Login's `username` + `password` params match the assigned user's `samAccountName` + `password`.
    - **Missing → `MISSING_AUTOLOGON_PLUGIN` (FAIL).** Ansible has no instruction to log the user in or seed the profile; the assignment is metadata-only.
 
-2. **Vault files → File Copy.** Call `architect_machine_list_files` for the machine. If staged files are present:
+2. **Vault files → File Copy.** Call `architect_files_read({ show: "list", machine })` for the machine. If staged files are present:
    - Machine must have a File Copy plugin with mappings covering them.
    - **Missing → `MISSING_FILECOPY_PLUGIN` (FAIL).** Vault uploads never reach the machine at deploy time without it.
 
@@ -105,7 +105,7 @@ Plugin names are not hardcoded — resolve via `architect_plugin_catalog_search`
    - An Office install plugin must be present (so seeded `.docx` / `.xlsx` artifacts open).
    - **Missing → `MISSING_OFFICE_PLUGIN` (WARN).**
 
-4. **File Copy mapping quality.** Read File Copy plugin params via `architect_assigned_plugin_get`. For each File Copy plugin on this machine:
+4. **File Copy mapping quality.** Read File Copy plugin params via `architect_read({ show: "plugins", machine, plugin })`. For each File Copy plugin on this machine:
    - If 4+ mappings target the same destination directory, **flag `FILECOPY_PER_FILE_MAPPING` (WARN).** Surface as: *"This File Copy plugin has N mappings to `{dir}`. Prefer mapping the folder contents over per-file entries — easier to maintain and edit-resistant."*
 
 5. **Run-order: File Copy is last.** If any File Copy plugin is present on the machine:
@@ -209,16 +209,16 @@ Checks whether the canvas has any **operator machines** — student-facing boxes
 
 **Detection** — any one of the following signals counts as "operator machine present":
 
-1. **Role plugin assigned** — `architect_canvas_global_search` for `"Create Rogue Kali Attack Machine"` and `"Create Windows Attack Machine"`. Any hit on either → red-team operator present.
+1. **Role plugin assigned** — `architect_read({ show: "find", plugins: ["Create Rogue Kali Attack Machine", "Create Windows Attack Machine"] })`. Any hit on either → red-team operator present.
 2. **`rogueoperator` user assigned** — walk the cached machine roster from §0; any machine whose `assignedUsers` contains `samAccountName == "rogueoperator"` → operator present (red or blue).
-3. **aiNotes operator marker** — `architect_canvas_global_search` across `"operator workstation"`, `"attack box"`, `"blue team"`, `"defender workstation"`, `"SOC analyst"`. Any machine-scoped hit → operator present.
+3. **aiNotes operator marker** — `architect_read({ show: "find", query: [...] })` with the keywords `"operator workstation"`, `"attack box"`, `"blue team"`, `"defender workstation"`, `"SOC analyst"`. Any machine-scoped hit → operator present.
 
 If **all three** detection passes return empty → no operator machine on canvas.
 
 **Action:**
 
 - **Present** → ✓ line listing the detected machines and which signal classified them (red / blue / unclassified).
-- **None** → emit the operator prompt block defined under Report Format §4.1. Don't auto-add — the user picks. Once the user replies with which OS(es) they want, hand off to a follow-up turn for the actual `architect_assigned_plugin_add` calls (the audit is read-only).
+- **None** → emit the operator prompt block defined under Report Format §4.1. Don't auto-add — the user picks. Once the user replies with which OS(es) they want, hand off to a follow-up turn for the actual `architect_plugin_set` calls (the audit is read-only).
 
 When prompting, the two add options are:
 
@@ -233,7 +233,7 @@ Checks whether the canvas has any **attack tooling** installed on operator-side 
 
 **Detection** — resolve attack-tool plugin candidates at runtime, don't hardcode tool names (catalog evolves):
 
-1. **Plugin catalog scan** — `architect_plugin_catalog_search` once per term, across this query set:
+1. **Plugin catalog scan** — `architect_catalog_search` (`kind: "plugins"`) once per term, across this query set:
    - `"C2"`, `"command and control"`, `"Sliver"`, `"Havoc"`, `"Mythic"`, `"Cobalt"`
    - `"loader"`, `"shellcode"`, `"payload generator"`, `"Shhhloader"`
    - `"phishing"`, `"GoPhish"`, `"Evilginx"`
@@ -241,7 +241,7 @@ Checks whether the canvas has any **attack tooling** installed on operator-side 
 
    Union the matched plugin IDs into a candidate set.
 2. **Assigned check** — for every machine on canvas (cached roster from §0), inspect its assigned plugins (already pulled in §1). If any assigned plugin's ID is in the candidate set → attack tool present; record `{machine, plugin}` for the report.
-3. **aiNotes marker fallback** — `architect_canvas_global_search` for `"C2 server"`, `"red-team toolkit"`, `"attack toolkit"`. Treat any machine-scoped hit as attack-tool present (lets a builder who hand-installed tooling still pass without a plugin signal).
+3. **aiNotes marker fallback** — `architect_read({ show: "find", query: [...] })` with the keywords `"C2 server"`, `"red-team toolkit"`, `"attack toolkit"`. Treat any machine-scoped hit as attack-tool present (lets a builder who hand-installed tooling still pass without a plugin signal).
 
 If **all three** detection passes return empty → no attack tooling on canvas.
 
@@ -291,7 +291,7 @@ Map check verdicts to four severities. Internal check codes (FAIL/WARN) keep the
 | Severity | Code | Entity | Finding | Suggested Fix |
 |---|---|---|---|---|
 | CRIT | (precheck error) | VLAN-corp | Gateway `192.168.1.1` not in subnet `10.0.0.0/24` | Set gateway within VLAN subnet |
-| MED | (precheck warning) | WS01 | Required param `Hostname` is empty | Fill Hostname via architect_assigned_plugin_set_params |
+| MED | (precheck warning) | WS01 | Required param `Hostname` is empty | Fill Hostname with a settings row via architect_plugin_set |
 
 ## Section 1 — Plugin Coupling & Run-Order
 *Verifies orchestration plugins exist where data setup happens, plugin sequencing matches prerequisites, and run order is correct for plugins that interact.*
@@ -303,7 +303,7 @@ Map check verdicts to four severities. Internal check codes (FAIL/WARN) keep the
 | Severity | Code | Machine | Finding | Suggested Fix |
 |---|---|---|---|---|
 | CRIT | MISSING_AUTOLOGON_PLUGIN | WS01 | User `jsmith` assigned but no Auto Login plugin | Add Auto Login plugin matching machine OS |
-| HIGH | FILECOPY_RUN_ORDER_WRONG | WS01 | File Copy runs before Auto Login (position 5 vs 12) | Move File Copy after position 12 (`architect_assigned_plugin_reorder`) |
+| HIGH | FILECOPY_RUN_ORDER_WRONG | WS01 | File Copy runs before Auto Login (position 5 vs 12) | Move File Copy after position 12 (the machine's `order` via `architect_plugin_set`) |
 
 ## Section 2 — Infrastructure Correctness
 *Runs the 17 infrastructure checks defined in `refs/infrastructure-checks.md` — IP conflicts, samAccountName validity, AD structure, VLAN topology, cross-machine dep paths, etc.*
@@ -391,12 +391,12 @@ Top 3 fixes (if NO): {ranked list of highest-severity findings with one-line fix
 
 ## Constraints
 
-- **Read-only.** Tool calls are limited to: `architect_canvas_get_overview`, `architect_canvas_get_context`, `architect_canvas_get_projected_state`, `architect_canvas_get_budget`, `architect_canvas_search`, `architect_canvas_global_search`, `architect_canvas_precheck`, `architect_vlan_list`, `architect_vlan_get`, `architect_machine_list`, `architect_machine_get`, `architect_machine_list_files`, `architect_assigned_plugin_get`, `architect_assigned_plugin_get_param`, `architect_files_get_json`, `architect_files_get_seeding_context`, `architect_files_list_counts`, `architect_files_search_content`, `architect_forest_get_events`, `architect_forest_get_domain_trusts`, `architect_plugin_catalog_*` (search, list_full, list_templates, get_example), `discover_tools`, and `rogue_set_canvas`, `architect_canvas_list`, `architect_canvas_list_team` (standalone mode only). No mutations during the audit; the one write is `architect_canvas_apply_plan`, under After the Verdict.
+- **Read-only.** Tool calls are limited to: `architect_read` (every view: overview, record, state, forest, trusts, networks, firewall, machines, plugins, setting, settingFiles, budget, issues, find), `architect_files_read` (every view: file, list, counts, find, context), `architect_catalog_search` (plugins, templates), `architect_catalog_get` (full, example), `architect_canvas_precheck`, `discover_tools`, and `rogue_set_canvas`, `architect_canvas_list`, `architect_canvas_list_team` (standalone mode only). No mutations during the audit; the one write is `architect_canvas_apply_plan`, under After the Verdict.
 - **No clarifying questions before running.** Announce, then execute. Questions are acceptable mid-report only when a tool call returns an ambiguous result that blocks classification.
 - **Use entity names** in findings and calls; a tool takes a name or an id.
 - **Canvas-only.** YMLs are inputs to the build; canvas is the audit subject. This skill does not read scenario YMLs from disk — every check resolves against canvas state via MCP tools.
 - **Every finding carries an error code + classification + remediation.** No prose-only verdicts.
-- **`architect_canvas_get_overview` failure blocks everything** — report and stop. Individual entity failures produce `WARN (UNVERIFIED)` for the affected check; the audit continues.
+- **An `architect_read` `show: "overview"` failure blocks everything** — report and stop. Individual entity failures produce `WARN (UNVERIFIED)` for the affected check; the audit continues.
 
 ## Standalone Mode
 

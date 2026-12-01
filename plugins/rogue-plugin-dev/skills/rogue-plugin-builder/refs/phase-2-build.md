@@ -97,23 +97,23 @@ Runs when `project.json` has a `testScenario` outline with `buildStatus` `"pendi
 
 Before mutating anything:
 
-1. **Read the architect rules** — `Read` `refs/freeform-context.md` (its constants live in `refs/shared-rules.md`). This covers the Canvas → Domain → VLAN → Machine → Plugin order, DC-first ordering, the **`architect_plugin_catalog_list_full` BEFORE `set_params` LAW**, draft semantics, and account-type separation. **Internalize it before any mutation.** Apply the plan as `refs/platform-sync.md` → Apply the Plan describes.
+1. **Read the architect rules** — `Read` `refs/freeform-context.md` (its constants live in `refs/shared-rules.md`). This covers the Canvas → Domain → VLAN → Machine → Plugin order, DC-first ordering, the **`architect_catalog_get` (`part: "full"`) BEFORE settings LAW**, draft semantics, and account-type separation. **Internalize it before any mutation.** Apply the plan as `refs/platform-sync.md` → Apply the Plan describes.
 2. **Discover architect tools** — `discover_tools(category: "ROGUE_ARCHITECT_BUILDER")` (and `subcategory: "deploy"` only when you'll need deploy tools — not needed for staging).
 3. **Set the canvas** — `rogue_set_canvas(canvasVersionId)`.
-4. **Read current canvas state** — `architect_canvas_get_overview()` so you don't double-create entities already on the canvas.
+4. **Read current canvas state** — `architect_read({ show: "overview" })` so you don't double-create entities already on the canvas.
 
 ### Build order
 
 Follow `refs/freeform-context.md`. Staging order, top-down:
 
-1. **Domains** (if any) — `architect_forest_manage` (`addBackstories`, one per domain FQDN ending in `.local`) to declare domain topology.
-2. **VLANs** — `architect_vlan_add` per VLAN, with the outline's zone in its `aiNotes`.
-3. **Machines** — `architect_machine_add` per machine. Per-VLAN order: DCs first, then servers, then workstations.
+1. **Domains** (if any) — `architect_forest_set` with one `domains` row per domain (`name`: its FQDN, ending in `.local`) to declare domain topology.
+2. **VLANs** — `architect_network_set` with one `networks` row per VLAN, the outline's zone in its `notes`.
+3. **Machines** — `architect_machine_set` with one `machines` row per machine (one call can carry several). Per-VLAN order: DCs first, then servers, then workstations.
 4. **Plugins** — for each machine in the outline:
    - Concatenate `platformPlugins` + `projectPlugins`. For project plugins, use the `pluginId` from `project.json`.
-   - Call `architect_assigned_plugin_add` to attach each plugin.
-   - **Platform catalog plugins:** the catalog entry contains its own verbose configuration instructions — **read the catalog entry and follow those instructions** for any required params; do not invent values. Follow the LAW: `architect_plugin_catalog_list_full` (with the assigned plugin's `pluginId`) BEFORE `architect_assigned_plugin_set_params`, using the discovered field names verbatim.
-   - **Project plugins (scaffold-only, no-op placeholder YAML):** give every *required* param a **type-appropriate** placeholder value via `architect_assigned_plugin_set_params` so the first deploy doesn't error on a missing required value. Prefer the param's `defaultValue` from `project.json`; otherwise by type (every value is passed as a **string**, per the tool's `value:string` field) — `string`/`stringBlock` → a marker like `PLACEHOLDER`, `number` → `"0"`, `boolean` → `"false"`, and `csv` → the param's `sampleCSV` (csv values are validated against their headers, so a bare marker fails with `VALIDATION_INVALID_CSV`; the `sampleCSV` already carries valid headers + rows). The no-op YAML ignores these, so the values only need to exist and pass validation, not be correct; set the real values once the plugin is implemented.
+   - Call `architect_plugin_set({ machine, plugins: [{ plugin: "<catalog id>" }, ...] })` to attach each plugin (one `plugins` row each).
+   - **Platform catalog plugins:** the catalog entry contains its own verbose configuration instructions — **read the catalog entry and follow those instructions** for any required params; do not invent values. Follow the LAW: `architect_catalog_get({ part: "full", plugin })` (the plugin's catalog id) BEFORE sending its `settings` rows to `architect_plugin_set`, using the discovered setting names verbatim.
+   - **Project plugins (scaffold-only, no-op placeholder YAML):** give every *required* param a **type-appropriate** placeholder value with an `architect_plugin_set` `settings` row (`plugin`, `name`, `value`) so the first deploy doesn't error on a missing required value. Prefer the param's `defaultValue` from `project.json`; otherwise by type (every value is passed as a **string**, per the row's `value:string` field) — `string`/`stringBlock` → a marker like `PLACEHOLDER`, `number` → `"0"`, `boolean` → `"false"`, and `csv` → the param's `sampleCSV` (csv values are validated against their headers, so a bare marker fails with `VALIDATION_INVALID_CSV`; the `sampleCSV` already carries valid headers + rows). The no-op YAML ignores these, so the values only need to exist and pass validation, not be correct; set the real values once the plugin is implemented.
 
 Skip realism details that aren't in the outline (user account assignments, file seeding, exploit paths, IP details). The goal is a minimal test bed, not a polished scenario.
 
@@ -200,7 +200,7 @@ projects/<project>/<plugin>/
 - `notes` is the discovery surface — write it for a future Claude scanning the catalog: *when* to pick this sample, what end state it produces, what params on the consuming machine it assumes.
 - Samples are NOT parameters and NOT vault uploads. Installer binaries still go in `for_plugin_vault/` via `plugin_dev_upload_to_vault`; runtime knobs the lab author tunes are still params via `plugin_dev_add_param`.
 
-**Discovery side (for context).** Downstream sessions see the summaries (no code) on `architect_plugin_catalog_list_full` (`addonConfigSamples`), and pull the body via `architect_plugin_catalog_get_addon_config_sample(sampleId)`. The plugin must expose a file-seeding param (typically `stringBlock`) for samples to actually land on a target machine — if this plugin ships samples but has no file-seeding param, surface that gap so the user can add one.
+**Discovery side (for context).** Downstream sessions see the summaries (no code) on `architect_catalog_get` with `part: "full"` (`addonConfigSamples`), and pull the body via `architect_catalog_get({ part: "sample", sample: "<sampleId>" })`. The plugin must expose a file-seeding param (typically `stringBlock`) for samples to actually land on a target machine — if this plugin ships samples but has no file-seeding param, surface that gap so the user can add one.
 
 ---
 

@@ -10,7 +10,7 @@ A read-only technical audit of scenario infrastructure. Verify correctness, repo
 ## Core Rules
 
 1. **Run every check.** Skipping a check skips the class of bugs it catches.
-2. **Query every entity.** Call `architect_vlan_get` for every VLAN, `architect_machine_get` for every machine — sampling is not validation. A credential mismatch on machine 9 of 12 is still a broken lab.
+2. **Query every entity.** Read every VLAN with `architect_read` `show: "networks"` and every machine with `show: "machines"` — sampling is not validation. A credential mismatch on machine 9 of 12 is still a broken lab.
 3. **Severity classifications are final.** Reclassification requires new confirming tool data, not user sentiment.
 4. **PASS requires confirming tool output.** Findings without confirming tool output are classified WARN with the `UNVERIFIED` tag. "Should be fine" is not evidence.
 5. **Every finding gets an error code** from the tables below.
@@ -25,7 +25,7 @@ Findings take one of three classifications:
 - **WARN** — soft issue worth surfacing, OR data was unavailable to run the check (tag these as `WARN (UNVERIFIED)`). Informational, not blocking.
 - **FAIL** — tool output confirms the check failed. Blocking.
 
-Tool-call failures (e.g., `architect_machine_get` lists one machine under `failed`, with its `error`) produce a `WARN (UNVERIFIED)` finding for the checks that depended on that data, not a silent skip.
+Tool-call failures (e.g., `architect_read` `show: "machines"` lists one machine under `failed`, with its `error`) produce a `WARN (UNVERIFIED)` finding for the checks that depended on that data, not a silent skip.
 
 ## Infrastructure Checks
 
@@ -36,7 +36,7 @@ Credentials defined on DCs (producers) match credentials used on workstations/se
 All required plugin parameters are set. Parameter values match expected types/formats. No orphan machines exist without any plugins. To audit all configured parameters across machines in bulk, call `discover_tools(search: "list params")`.
 
 ### 3. AD Structure Consistency
-DC plugin params (CreateUsers, CreateOUs, CreateGroups) are internally consistent. Every user referenced in CreateUsers has a valid OU path in CreateOUs, and group memberships reference groups defined in CreateGroups. Additionally, verify the total user count across every DC's CreateUsers matches `constraints.maxUsers` from `architect_canvas_get_context` within +/-5% (per [shared-rules.md § Department Requirements — Headcount Math](shared-rules.md#headcount-math-critical)); drift produces `HEADCOUNT_DRIFT`.
+DC plugin params (CreateUsers, CreateOUs, CreateGroups) are internally consistent. Every user referenced in CreateUsers has a valid OU path in CreateOUs, and group memberships reference groups defined in CreateGroups. Additionally, verify the total user count across every DC's CreateUsers matches `constraints.maxUsers` from `architect_read` `show: "record"` within +/-5% (per [shared-rules.md § Department Requirements — Headcount Math](shared-rules.md#headcount-math-critical)); drift produces `HEADCOUNT_DRIFT`.
 
 ### 4. Cross-Domain Connectivity
 VLANs hosting domains with trust relationships have VLAN connections configured. Connectivity direction matches trust type (bidirectional trust needs two-way VLAN connectivity).
@@ -50,7 +50,7 @@ Every assigned user's `samAccountName` must exist in the `CreateUsers` param of 
 Every machine has at least one plugin and a clear purpose in the scenario. Machines with no plugins and no role produce `ORPHANED_MACHINE`.
 
 ### 7. IP Conflicts
-No two machines share an IP address within the same VLAN. Compare IP assignments across `architect_machine_get` results per VLAN. Duplicates produce `IP_CONFLICT`.
+No two machines share an IP address within the same VLAN. Compare IP assignments across the `architect_read` `show: "machines"` results per VLAN. Duplicates produce `IP_CONFLICT`.
 
 ### 8. Naming Consistency
 Hostnames and domain names follow an established pattern across a domain (servers and workstations share a base pattern; only the type code differs). Outliers produce `NAMING_INCONSISTENCY`.
@@ -62,7 +62,7 @@ Every assigned plugin's prerequisite plugins exist on the same machine. For exam
 Call `discover_tools(search: "vulnerability state")` to audit vulnerability plugin distribution. Confirm every VLAN that should have attack surface has at least one vulnerability plugin. Proportional spread and pedagogical balance belong to `realism-checks.md` — this check is presence/absence only.
 
 ### 11. Resource Budget
-Call `architect_canvas_get_budget` or read `resourceBudget` from `architect_canvas_get_overview`. Verify all three dimensions (RAM, CPU, machines) are within quotas. Overages produce `BUDGET_EXCEEDED`.
+Call `architect_read({ show: "budget" })` or read `resourceBudget` from `architect_read({ show: "overview" })`. Verify all three dimensions (RAM, CPU, machines) are within quotas. Overages produce `BUDGET_EXCEEDED`.
 
 ### 12. Plugin Parameter User Resolution
 Any plugin parameter that references a username, samAccountName, or login credential must resolve to a real user on the appropriate domain controller. This catches typos, misspellings, and references to users that were never created.
@@ -97,7 +97,7 @@ VLAN connections carry full firewall rule sets (ordered rules with ports, protoc
 **Strategy:** For each VLAN connection, read the firewall rules and default policy. Then evaluate whether the services running on machines in those VLANs can communicate as intended.
 
 **Required service flows:**
-Infer required network flows from the plugins and services deployed. **Resolve ports per plugin at runtime** via `architect_plugin_catalog_get_example` or `architect_plugin_catalog_list_full`; do not guess from plugin names. The illustrative cases below cover a few canonical patterns — they are not a complete reference:
+Infer required network flows from the plugins and services deployed. **Resolve ports per plugin at runtime** via `architect_catalog_get` (`part: "example"` or `part: "full"`); do not guess from plugin names. The illustrative cases below cover a few canonical patterns — they are not a complete reference:
 
 | Service / Plugin | Common Ports | Direction |
 |---|---|---|
@@ -133,12 +133,12 @@ Every account name authored on the canvas must satisfy Windows account-name rule
 
 **Sources to sweep — every place samAccountName / username is authored:**
 
-1. **DC `CreateUsers` params** — for every DC in every domain, read `CreateUsers` via `architect_assigned_plugin_get_param`. Validate every row's `samAccountName`.
+1. **DC `CreateUsers` params** — for every DC in every domain, read `CreateUsers` via `architect_read({ show: "setting", machine, plugin, setting: "CreateUsers" })`. Validate every row's `samAccountName`.
 2. **Local-user plugin params** — many plugins create *local* (non-domain) accounts: "Create Local User", auto-login plugins, RDP-enable plugins, sudoers plugins, service-account plugins, and bash/PowerShell scripts that run `New-LocalUser` / `useradd`. Plugin names vary; do not match by name alone. Instead:
-   - Walk every assigned plugin on every machine via `architect_assigned_plugin_get`.
+   - Walk every assigned plugin on every machine via `architect_read` `show: "plugins"`.
    - Inspect param values for fields named like `samAccountName`, `username`, `userName`, `account`, `login`, or `localUser`. Also inspect inline scripts in Run PowerShell / Run Bash plugins for `New-LocalUser`, `useradd`, or equivalent commands and extract the account name.
    - Apply the same length + character-set validation to every value found.
-3. **Roster accounts** — the world record's named roster (`architect_forest_get_events`): same validation.
+3. **Roster accounts** — the world record's named roster (`architect_read` `show: "forest"`): same validation.
 
 **Validation rules** (apply uniformly to every source above):
 
@@ -156,16 +156,16 @@ This check is the union of three signals — declared deps, trust topology, and 
 
 **Sources of cross-machine dependencies:**
 
-1. **Explicitly declared** — `architect_assigned_plugin_get` returns `crossMachineDependencies: [{ pluginId, machineName, pluginName }]` for every plugin that was wired with `architect_assigned_plugin_set_cross_machine_deps`. These are the ground truth — the build orchestrator will block the dependent plugin until the dependency completes, so if the network can't carry the resulting runtime traffic the deploy succeeds but the service is broken.
+1. **Explicitly declared** — `architect_read` `show: "plugins"` returns `crossMachineDependencies: [{ pluginId, machineName, pluginName }]` for every plugin that was wired with `architect_plugin_depends_set`. These are the ground truth — the build orchestrator will block the dependent plugin until the dependency completes, so if the network can't carry the resulting runtime traffic the deploy succeeds but the service is broken.
 2. **Implicit via domain trusts** — any two VLANs whose domains share a trust (same domain, parent/child, external, forest) should be `defaultPolicy: allow_all` with no rules. Threading individual ports between trusted domains buys nothing and breaks replication when the dynamic RPC range is omitted. Anything other than `allow_all` between a trust pair is suspicious and gets flagged.
 3. **Implicit via shared-service plugin params** — a plugin parameter on machine A naming machine B's IP/hostname (covered by Check 13) implies a runtime flow from A to B. Check 13 already flags missing services and unreachable VLANs. This check adds the firewall-rule evaluation: even when VLANs are connected, the rules may block the required port.
 
 **Strategy:**
 
-1. **Build the dependency edge set.** Walk every assigned plugin via `architect_assigned_plugin_get` (`plugins` takes up to 25 per call). For each plugin with non-empty `crossMachineDependencies`, emit an edge `{source: pluginMachine, target: depMachine, sourcePlugin, targetPlugin}`. Add edges from each domain trust pair (DC → DC in both directions for bidirectional trusts; one direction for unidirectional). Add edges harvested from Check 13's IP cross-reference pass.
-2. **Resolve VLANs.** For each edge, look up the source and target machines' VLAN via `architect_machine_get`. Same VLAN → no firewall to evaluate, skip. Different VLANs → continue.
-3. **Resolve required ports.** Pull the port list from `architect_plugin_catalog_get_example` / `architect_plugin_catalog_list_full` for the source and target plugins. **Trust edges short-circuit port resolution** — the canonical configuration between trusted domain VLANs is `defaultPolicy: allow_all` with no rules. Don't try to thread individual ports; flag the trust pair if it's anything other than `allow_all` (see step 5). Per-port evaluation (step 4) only runs for non-trust edges — declared deps and param-IP-derived flows.
-4. **Evaluate firewall rules.** Read the connecting VLAN's firewall rules and `defaultPolicy` via `architect_vlan_get` (rules carry `state: allow|drop|deny`, `portsArray`, `protocol`, `sourceIPArray`, `destinationIPArray`, evaluated in sort order). Walk rules in order; first match wins; otherwise `defaultPolicy` decides. For each required port:
+1. **Build the dependency edge set.** Walk every assigned plugin via `architect_read({ show: "plugins", machine, plugin })` (`plugin` takes up to 25 per call). For each plugin with non-empty `crossMachineDependencies`, emit an edge `{source: pluginMachine, target: depMachine, sourcePlugin, targetPlugin}`. Add edges from each domain trust pair (DC → DC in both directions for bidirectional trusts; one direction for unidirectional). Add edges harvested from Check 13's IP cross-reference pass.
+2. **Resolve VLANs.** For each edge, look up the source and target machines' VLAN via `architect_read` `show: "machines"`. Same VLAN → no firewall to evaluate, skip. Different VLANs → continue.
+3. **Resolve required ports.** Pull the port list from `architect_catalog_get` (`part: "example"` / `part: "full"`) for the source and target plugins. **Trust edges short-circuit port resolution** — the canonical configuration between trusted domain VLANs is `defaultPolicy: allow_all` with no rules. Don't try to thread individual ports; flag the trust pair if it's anything other than `allow_all` (see step 5). Per-port evaluation (step 4) only runs for non-trust edges — declared deps and param-IP-derived flows.
+4. **Evaluate firewall rules.** Read the connecting VLAN's firewall rules and `defaultPolicy` via `architect_read({ show: "networks", network, include: ["connections"] })` (rules carry `state: allow|drop|deny`, `portsArray`, `protocol`, `sourceIPArray`, `destinationIPArray`, evaluated in sort order). Walk rules in order; first match wins; otherwise `defaultPolicy` decides. For each required port:
    - `defaultPolicy: allow_all` and no explicit `drop`/`deny` covering the port → PASS.
    - Explicit `allow` covering the port + protocol + source/dest IP scope → PASS.
    - Explicit `drop`/`deny` covering the port that fires before any `allow` → `FIREWALL_BLOCKS_DEPENDENCY` (FAIL).
@@ -177,7 +177,7 @@ This check is the union of three signals — declared deps, trust topology, and 
    - The source VLAN's `aiNotes` documents an explicit segmented-trust scenario (e.g., "this trust is intentionally restricted as a pen-test lesson") AND the rules cover the full DC-to-DC set (53, 88, 135, 137-139, 389, 445, 464, 636, 3268, 3269, 49152-65535) → PASS with WARN noting the unusual configuration.
 
    Trust pairs are an exception to Check 14's `PERMISSIVE_DEFAULT_POLICY` rule — between trusted domain VLANs, `allow_all` is the expected default, not a finding.
-6. **No connection at all.** If two VLANs hosting machines connected by a dependency edge have no `architect_vlan_manage_connection` connection, emit `MISSING_DEPENDENCY_CONNECTION` (FAIL). This is a stronger version of `CONNECTION_BLOCKS_ALL_TRAFFIC` (Check 14) — a specific named dependency identifies what's broken.
+6. **No connection at all.** If two VLANs hosting machines connected by a dependency edge have no connection (an `architect_firewall_set` `links` row), emit `MISSING_DEPENDENCY_CONNECTION` (FAIL). This is a stronger version of `CONNECTION_BLOCKS_ALL_TRAFFIC` (Check 14) — a specific named dependency identifies what's broken.
 
 **Why this is separate from Check 14:** Check 14 verifies "if a service is deployed, the firewall permits it." Check 17 verifies "if plugin A on machine M1 depends on plugin B on machine M2 — declared or via trust — the firewall permits the runtime flow." Check 14 surfaces broad service-flow problems; Check 17 ties findings back to specific plugin-pair dependencies, producing actionable remediation ("rule on connection {V1}↔{V2} blocks port {N} required by {plugin A on M1} → {plugin B on M2}").
 
@@ -186,7 +186,7 @@ This check is the union of three signals — declared deps, trust topology, and 
 ### 18. Plugin Parameter AD OU & Group Resolution
 Companion to Check 12, which covers AD **users** in plugin params. This check covers AD **OUs** and AD **groups** referenced in plugin params. The motivating bug: `Join Machine to Domain` plugins that target an OU (e.g., `OU=Workstations,OU=Corp,DC=corp,DC=local`) the DC's `CreateOUs` param never creates — domain join fails at deploy or the machine lands in `CN=Computers` by accident.
 
-**Strategy:** Use the per-domain `CreateOUs` and `CreateGroups` maps staged in §0. For each machine joined to a domain, walk every assigned plugin via `architect_assigned_plugin_get` and inspect param values for:
+**Strategy:** Use the per-domain `CreateOUs` and `CreateGroups` maps staged in §0. For each machine joined to a domain, walk every assigned plugin via `architect_read` `show: "plugins"` and inspect param values for:
 
 1. **OU references** — fields named like `ou`, `ouPath`, `targetOU`, `computerOU`, `userOU`, `organizationalUnit`, `destinationOU`, or any LDAP-style distinguished name (`OU=...,OU=...,DC=...`). Also inspect inline scripts (Run PowerShell / Run Bash) for `-Path "OU=..."` patterns in `New-ADUser`, `New-ADComputer`, `Move-ADObject`, `Add-Computer -OUPath`, `dsmove`, `dsadd`, etc.
 2. **Group references** — fields named like `group`, `groupName`, `targetGroup`, `membership`, `addToGroup`, `securityGroup`, or any value that pairs a username with a group (CSV columns like `Member,Group`). Also inspect inline scripts for `Add-ADGroupMember`, `Add-LocalGroupMember -Group "..."`, `net group "..." /add`, `gpasswd -a ... "..."`, etc.
@@ -247,8 +247,8 @@ For every reference found, resolve against the appropriate DC's `CreateOUs` / `C
 
 Before running checks, prep the data you'll need across multiple checks:
 
-1. `architect_canvas_get_overview` for the full picture; `architect_canvas_get_projected_state` for the full draft state preview.
-2. `architect_vlan_get` (`vlans`, up to 20 per call) for machines + plugins, and `architect_machine_get` (`machines`, up to 50 per call) for machine details.
+1. `architect_read({ show: "overview" })` for the full picture; `architect_read({ show: "state" })` for the full draft state preview.
+2. `architect_read({ show: "networks", network })` (up to 20 per call) for machines + plugins, and `architect_read({ show: "machines", machine })` (up to 50 per call) for machine details.
 3. **DC AD rosters** — for each domain, read the DC's `CreateUsers`, `CreateOUs`, and `CreateGroups` params once to build complete user / OU / group lists before sweeping plugins. Note trust relationships for cross-domain resolution (users, OUs, and groups all may legitimately come from a trusted domain).
 4. **IP → machine map** — while reading machines, build a static-IP-to-machine lookup. This powers Check 13 (IP cross-referencing) without redundant queries. Note machines that lack a static IP.
 5. **Diff against last apply** — `discover_tools(search: "diff")` to see what changed since the last apply, when relevant.

@@ -15,7 +15,7 @@ Zones are set by the domains phase at VLAN creation, in each VLAN's `aiNotes`. S
 
 See [shared-rules.md -- Domain Relationship Vocabularies](../shared-rules.md#domain-relationship-vocabularies) for the canonical `BlueprintDomainTrustEnum` values and default AD direction per business relationship type.
 
-The connection tool takes no trust input: its answer reports the pair's `domainTrust`, and `architect_forest_get_domain_trusts` reports the trusts that stand (a connection's own trust, or a parent-child trust the forest's domain names imply). The decision rules below give the trust each pair is treated as having when you set its firewall policy.
+`architect_firewall_set` takes no trust input: its answer reports each direction's `domainTrust`, and `architect_read({ show: "trusts" })` reports the trusts that stand (a connection's own trust, or a parent-child trust the forest's domain names imply). The decision rules below give the trust each pair is treated as having when you set its firewall policy.
 
 Decision rules:
 - Either VLAN not AD-enabled: `none`
@@ -54,9 +54,9 @@ The default mental model: **between anything that should mutually trust each oth
 
 **Why this matters for trust pairs specifically:** DC-to-DC replication uses a dynamic RPC range (`49152-65535`) plus a dozen well-known ports. Threading 445 and the NetBIOS ports between domains "to be specific" buys nothing pedagogically and silently breaks replication when the dynamic range is omitted. Just `allow_all`.
 
-If the scenario *does* call for a segmented trust (rare — usually a pen-test lesson about a misconfigured trust), document the deviation in the source VLAN's `aiNotes` (`architect_vlan_update`; a connection has no notes field) and enumerate the full DC-to-DC set: `53, 88, 135, 137-139, 389, 445, 464, 636, 3268, 3269, 49152-65535`. `/architect-final-validate`'s `TRUST_PAIR_RESTRICTED` check fires when a trust pair is `block_all` with rules missing any of those ports.
+If the scenario *does* call for a segmented trust (rare — usually a pen-test lesson about a misconfigured trust), document the deviation in the source VLAN's notes (its `notes` in an `architect_network_set` `networks` row; a connection has no notes field) and enumerate the full DC-to-DC set: `53, 88, 135, 137-139, 389, 445, 464, 636, 3268, 3269, 49152-65535`. `/architect-final-validate`'s `TRUST_PAIR_RESTRICTED` check fires when a trust pair is `block_all` with rules missing any of those ports.
 
-**Rule order:** a rule set has no priority numbers. Rules apply in the order sent (each answers its `sortOrder`), the first match wins, and `defaultPolicy` decides the rest. Send critical allow rules first, then standard allow rules, then specific deny rules, then catch-all rules.
+**Rule order:** a rule set has no priority numbers. A new rule goes after the direction's existing rules, in the order sent; the first match wins, and `defaultPolicy` decides the rest. Send critical allow rules first, then standard allow rules, then specific deny rules, then catch-all rules.
 
 **Protocol values:** `tcp`, `udp`, or `both` only (no `icmp` or `any`).
 
@@ -70,7 +70,7 @@ If the scenario *does* call for a segmented trust (rare — usually a pen-test l
 
 ## Manual Rule Preservation
 
-`set_firewall_rules` replaces a direction's whole rule set. If a pair already has rules (`architect_vlan_get` `connections`: `ruleCount`, `rules`), send them back with the new ones and keep the existing default policy. Rules a person wrote stay untouched.
+`architect_firewall_set` keeps every rule a call leaves out, so rules a person wrote stay untouched: send only the rules you add or change. A rule is keyed by `from`, `to` and `name`, and a name the direction already has changes that rule. A `rules`-only call keeps the direction's default policy; a `links` row with `defaultPolicy` changes it. Read a pair's rules first (`architect_read({ show: "networks", network, include: ["connections"] })`: `ruleCount`, `rules`): a new rule goes after them, so when an existing rule would match first, tell the user instead of sending it.
 
 ## 8-Point Verification
 
@@ -78,7 +78,7 @@ For every VLAN pair, verify before reporting completion:
 
 1. **Zone check** — both VLANs have a zone assigned matching their contents.
 2. **Default policy** — trust pairs and same-zone high-trust peers use `allow_all` with no rules. `block_all` + enumerated allows is reserved for restricting *untrusted inbound* (DMZ from internet, DMZ → internal, isolated, management).
-3. **Trust alignment** — every pair the decision rules make a trust pair (from `architect_forest_get_events` and `architect_forest_get_domain_trusts`) is handled as one in item 4.
+3. **Trust alignment** — every pair the decision rules make a trust pair (from `architect_read` `show: "forest"` and `show: "trusts"`) is handled as one in item 4.
 4. **Trust-pair simplicity** — every trust pair is `defaultPolicy: allow_all` with no rules. If a scenario explicitly needs a segmented trust, the source VLAN's `aiNotes` documents why and rules cover the full DC-to-DC set (53, 88, 135, 137-139, 389, 445, 464, 636, 3268, 3269, 49152-65535). Anything in between trips `TRUST_PAIR_RESTRICTED`.
 5. **Rule order** — allow rules before specific deny rules, catch-alls last.
 6. **Existing rule preservation** — a pair that had rules keeps them and its default policy.
@@ -87,12 +87,12 @@ For every VLAN pair, verify before reporting completion:
 
 ## Checklist
 
-1. Read VLANs and machines — `architect_vlan_list`, `architect_vlan_get` per VLAN, `architect_machine_list`.
-2. Read forest topology — `architect_forest_get_events` for trust relationships.
+1. Read VLANs and machines — `architect_read({ show: "networks" })` for the list, `show: "networks"` with each `network` for its details, and `show: "machines"`.
+2. Read forest topology — `architect_read({ show: "forest" })` for trust relationships.
 3. Verify zones — every VLAN has a zone set (halt and ask if any is missing).
-4. Create firewall rules — `architect_vlan_manage_connection` with `operation: set_firewall_rules`, `sourceVlan`, `targetVlan` and `firewallRules` (`defaultPolicy`, `rules`), once per direction (it takes no trust level).
+4. Create firewall rules — `architect_firewall_set` with a `links` row per direction (`from`, `to`, `defaultPolicy`) and `rules` rows (`from`, `to`, `name`, `state`, `protocol`, `ports`, `sources`, `destinations`); one call can carry every pair (it takes no trust level).
 5. Run 8-point verification — walk every VLAN pair through the protocol above.
-6. Verify state via `architect_canvas_get_overview` after this phase completes.
+6. Verify state via `architect_read({ show: "overview" })` after this phase completes.
 
 ## Constraints
 

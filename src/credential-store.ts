@@ -67,14 +67,18 @@ export class FileCredentialStore implements CredentialStore {
   }
 }
 
+/** The file ROGUE_CREDENTIALS_FILE names (it must be absolute), or undefined when tokens live in the keychain. */
+export function credentialsFilePath(env: NodeJS.ProcessEnv): string | undefined {
+  const filePath = env.ROGUE_CREDENTIALS_FILE?.trim();
+  if (!filePath) return undefined;
+  if (!isAbsolute(filePath)) {
+    throw new Error(`ROGUE_CREDENTIALS_FILE must be an absolute path (got ${JSON.stringify(filePath)})`);
+  }
+  return filePath;
+}
+
 /** ROGUE_CREDENTIALS_FILE (absolute) selects the file store; otherwise the keychain keyed by profile. */
 export function createCredentialStore(env: NodeJS.ProcessEnv, profile: Profile): CredentialStore {
-  const filePath = env.ROGUE_CREDENTIALS_FILE?.trim();
-  if (filePath) {
-    if (!isAbsolute(filePath)) {
-      throw new Error(`ROGUE_CREDENTIALS_FILE must be an absolute path (got ${JSON.stringify(filePath)})`);
-    }
-    return new FileCredentialStore(filePath);
-  }
-  return new KeychainCredentialStore(profile.name);
+  const filePath = credentialsFilePath(env);
+  return filePath ? new FileCredentialStore(filePath) : new KeychainCredentialStore(profile.name);
 }

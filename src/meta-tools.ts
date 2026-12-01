@@ -67,6 +67,20 @@ export function unavailableFamilyForTool(toolName: string): UnavailableToolFamil
   return unavailableFamiliesCache.find((family) => toolName.startsWith(family.namePrefix));
 }
 
+/** The answer to a call of a tool this server does not list: the failed family's outage, or how to find the tools. */
+export function unknownToolResponse(name: string): { content: Array<{ type: "text"; text: string }>; isError: true } {
+  const family = unavailableFamilyForTool(name);
+  return {
+    content: [{
+      type: "text",
+      text: family
+        ? describeUnavailableFamily(family, name)
+        : `Unknown tool: ${name}. The tool names changed; restart your MCP server. Use discover_tools to find available tools.`,
+    }],
+    isError: true,
+  };
+}
+
 export function setToolPromotion(
   listedTools: Array<Record<string, unknown>>,
   toMcpTool: (tool: ToolSchema) => Record<string, unknown>

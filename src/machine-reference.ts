@@ -4,8 +4,9 @@ import type { HubClient } from "./hub-client.js";
 import type { Session } from "./session.js";
 import { toolRefusalText } from "./tool-answer.js";
 
-/** The hub tool a machine's name is looked up in. */
-const MACHINE_LIST_TOOL = "architect_machine_list";
+/** The hub tool a machine's name is looked up in, and its view that lists the canvas's machines a page at a time. */
+const MACHINE_LIST_TOOL = "architect_read";
+const MACHINE_LIST_VIEW = "machines";
 
 /** Machines read per call while looking a name up. */
 const MACHINE_LIST_PAGE = 100;
@@ -34,7 +35,11 @@ async function listMachines(
 ): Promise<{ readonly machines: readonly ListedMachine[] } | { readonly refusal: string }> {
   const machines: ListedMachine[] = [];
   for (;;) {
-    const answer = await callCanvasCategoryTool(hub, session, MACHINE_LIST_TOOL, { limit: MACHINE_LIST_PAGE, offset: machines.length });
+    const answer = await callCanvasCategoryTool(hub, session, MACHINE_LIST_TOOL, {
+      show: MACHINE_LIST_VIEW,
+      limit: MACHINE_LIST_PAGE,
+      offset: machines.length,
+    });
     if (!answer.success) return { refusal: toolRefusalText(MACHINE_LIST_TOOL, answer) };
     const page = MachineListSchema.safeParse(answer.data);
     if (!page.success) return { refusal: `${MACHINE_LIST_TOOL} answered in a form this client cannot read.` };

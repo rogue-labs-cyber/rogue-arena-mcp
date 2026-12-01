@@ -18,7 +18,7 @@ import { callCanvasCategoryTool } from "./canvas-tool-call.js";
 import { toolAnswerNoteContent, toolAnswerResponse } from "./tool-answer.js";
 import {
   AUTH_STATUS_TOOL, META_TOOLS, handleMetaTool, isMetaTool, setDiscoverableTools, setAlwaysTools, setToolPromotion,
-  setUnavailableToolFamilies, unavailableToolFamilies, unavailableFamilyForTool, describeUnavailableFamily, authStatusArgsRefusal,
+  setUnavailableToolFamilies, unavailableToolFamilies, unknownToolResponse, authStatusArgsRefusal,
   type ServerIdentity, type UnavailableToolFamily,
 } from "./meta-tools.js";
 import { LOCAL_TOOLS, isLocalTool, handleLocalTool } from "./local-tools.js";
@@ -281,19 +281,6 @@ async function discoverAllTools(hub: HubClient): Promise<{ tools: ToolSchema[]; 
   }
 
   return { tools, unavailableFamilies };
-}
-
-function unknownToolResponse(name: string): { content: Array<{ type: "text"; text: string }>; isError: true } {
-  const family = unavailableFamilyForTool(name);
-  return {
-    content: [{
-      type: "text",
-      text: family
-        ? describeUnavailableFamily(family, name)
-        : `Unknown tool: ${name}. Use discover_tools to find available tools.`,
-    }],
-    isError: true,
-  };
 }
 
 // ── Bootstrap ────────────────────────────────────────────────────────

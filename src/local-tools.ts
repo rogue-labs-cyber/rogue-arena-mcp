@@ -7,7 +7,7 @@ import { credentialsFilePath } from "./credential-store.js";
 import type { HubClient } from "./hub-client.js";
 import { describeHubFailure } from "./hub-errors.js";
 import { resolveMachineReference } from "./machine-reference.js";
-import { toolAnswerNotes, toolRefusalText } from "./tool-answer.js";
+import { toolAnswerNotes, toolRefusalText, type ToolAnswer } from "./tool-answer.js";
 import type { Session } from "./session.js";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -115,7 +115,10 @@ function serializeScriptRun(state: ScriptRunState): Record<string, unknown> {
 }
 
 // ── Path validation ─────────────────────────────────────────────────
-/** Home folder entries that hold credentials, agent configs or history; no local tool reads or writes them. */
+/**
+ * Home folder entries that hold credentials, agent configs or history, or that a shell, a login or git runs or finds
+ * its programs in: a downloaded file there would run as the user. No local tool reads or writes them.
+ */
 const DENIED_HOME_ENTRIES = [
   ".ssh",
   ".aws",
@@ -126,7 +129,7 @@ const DENIED_HOME_ENTRIES = [
   ".config/op",
   ".config/hub",
   ".config/configstore",
-  ".config/git/credentials",
+  ".config/git",
   ".docker",
   ".kube",
   ".npmrc",
@@ -144,10 +147,36 @@ const DENIED_HOME_ENTRIES = [
   ".bash_history",
   ".zsh_history",
   ".node_repl_history",
+  ".zshenv",
+  ".zprofile",
+  ".zshrc",
+  ".zlogin",
+  ".zlogout",
+  ".bashrc",
+  ".bash_profile",
+  ".bash_login",
+  ".bash_logout",
+  ".bash_aliases",
+  ".profile",
+  ".xprofile",
+  ".config/fish",
+  ".config/autostart",
+  ".config/systemd/user",
+  ".local/bin",
+  ".gitconfig",
+  "Library/LaunchAgents",
+  "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup",
+  "Documents/PowerShell",
+  "Documents/WindowsPowerShell",
 ];
 
 /** .env, .env.local, .envrc and the like hold secrets wherever they sit. */
 const ENV_FILE_NAME = /^\.env/i;
+
+/** Hooks and the config in a repository's .git run programs at the next git command there, so no download goes into one. */
+function isInsideGitFolder(target: string): boolean {
+  return target.split(path.sep).some((part) => part.toLowerCase() === ".git");
+}
 
 /** A realpath failure for a part that is missing or cannot be walked; the OS cannot follow a link there either. */
 function isUnresolvable(error: unknown): boolean {
@@ -193,14 +222,16 @@ function validateLocalPath(rawPath: string, operation: "read" | "write"): string
   const realPath =
     operation === "read" ? followed : path.join(realpathOfReachable(path.dirname(resolved)), path.basename(resolved));
 
-  // Reject denied paths and .env files as given, where the call lands, and with every link followed
+  // Reject denied paths, .env files and writes into a .git folder as given, where the call lands, and with every link followed
   // (case-insensitive for macOS APFS/HFS+)
   const denied = deniedPaths();
   for (const candidate of [resolved, realPath, followed]) {
     const lower = candidate.toLowerCase();
     const hit = ENV_FILE_NAME.test(path.basename(candidate))
       ? ".env files"
-      : denied.find((entry) => lower === entry.toLowerCase() || lower.startsWith(entry.toLowerCase() + path.sep));
+      : operation === "write" && isInsideGitFolder(candidate)
+        ? ".git folders"
+        : denied.find((entry) => lower === entry.toLowerCase() || lower.startsWith(entry.toLowerCase() + path.sep));
     if (hit) {
       throw new Error(`Access denied — ${operation} not allowed in ${hit}`);
     }
@@ -215,6 +246,14 @@ function validateLocalPath(rawPath: string, operation: "read" | "write"): string
 const PluginDevUploadSchema = z
   .object({
     pluginId: z.string().uuid(),
+    localFilePath: z.string().min(1),
+  })
+  .strict();
+
+const PluginVaultDownloadSchema = z
+  .object({
+    pluginId: z.string().uuid(),
+    vaultFilePath: z.string().min(1),
     localFilePath: z.string().min(1),
   })
   .strict();
@@ -345,6 +384,37 @@ export const LOCAL_TOOLS: LocalToolDefinition[] = [
     },
   },
   {
+    name: "plugin_dev_download_vault_file",
+    description:
+      "Download a file from a plugin's vault to the local machine. " +
+      "Supports large files (multi-GB). Starts the transfer in the background and returns " +
+      "immediately with a transferId. Use plugin_dev_transfer_status to poll progress every " +
+      "10-15 seconds; cancel via plugin_dev_transfer_cancel. A file already at localFilePath is replaced " +
+      "once the download is complete.",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        pluginId: {
+          type: "string",
+          format: "uuid",
+          description: "UUID of the plugin",
+        },
+        vaultFilePath: {
+          type: "string",
+          minLength: 1,
+          description: "The file's fullPath in the vault, as plugin_dev_list_vault_files lists it",
+        },
+        localFilePath: {
+          type: "string",
+          minLength: 1,
+          description: "Absolute local path where the file should be saved",
+        },
+      },
+      required: ["pluginId", "vaultFilePath", "localFilePath"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "architect_machine_vault_upload",
     description:
       "Upload a local file (exe, zip, binary, any file type) into a machine's vault in the " +
@@ -398,7 +468,7 @@ export const LOCAL_TOOLS: LocalToolDefinition[] = [
         destinationPath: {
           type: "string",
           minLength: 1,
-          description: "Full destination path on the VM. Forward slashes work on all platforms (e.g. /home/user/file.txt or C:/Users/Admin/file.exe). Backslashes are also accepted for Windows paths.",
+          description: "Full destination path on the VM, from its root (e.g. /home/user/file.txt or C:/Users/Admin/file.exe). Forward slashes work on all platforms; backslashes are also accepted for Windows paths. Must be absolute: a bare file name or a relative path (file.txt, Desktop/file.txt) is refused, and the transfer fails with the reason in deployment_transfer_status.",
         },
       },
       required: ["depVMId", "localFilePath", "destinationPath"],
@@ -664,7 +734,7 @@ export const LOCAL_TOOLS: LocalToolDefinition[] = [
         destinationPath: {
           type: "string",
           minLength: 1,
-          description: "Full destination path on the VM. Forward slashes work on all platforms (e.g. /home/user/file.txt or C:/Users/Admin/file.exe). Backslashes are also accepted for Windows paths. Trailing slash treats path as folder; otherwise the last segment is the filename.",
+          description: "Full destination path on the VM, from its root (e.g. /home/user/file.txt or C:/Users/Admin/file.exe). Forward slashes work on all platforms; backslashes are also accepted for Windows paths. Trailing slash treats path as folder; otherwise the last segment is the filename. Must be absolute: a bare file name or a relative path (file.txt, Desktop/file.txt) is refused, and the transfer fails with the reason in architect_deploy_transfer_status.",
         },
       },
       required: ["depVMBuildTemplateId", "localFilePath", "destinationPath"],
@@ -748,6 +818,8 @@ export async function handleLocalTool(
   switch (name) {
     case "plugin_dev_upload_to_vault":
       return handleTusUpload(args, auth);
+    case "plugin_dev_download_vault_file":
+      return handlePluginVaultDownload(args, auth, hub);
     case "architect_machine_vault_upload":
       return handleArchitectMachineVaultUpload(args, auth, hub, session);
     case "deployment_upload_file":
@@ -1234,16 +1306,64 @@ async function handleArchitectDeployDownload(
     return { content: [{ type: "text", text: parsed.error }], isError: true };
   }
   const { depVMBuildTemplateId, remoteFilePath } = parsed.data;
-  const localDestinationPath = validateLocalPath(parsed.data.localDestinationPath, "write");
+  return startVaultsDownload(
+    {
+      source: { sourceType: "vm", depVMIDOrVaultID: depVMBuildTemplateId, vmEntityType: "DEP_VM_BUILD_TEMPLATE" },
+      remoteFilePath,
+      localPath: validateLocalPath(parsed.data.localDestinationPath, "write"),
+      targetKind: "buildVM",
+      targetId: depVMBuildTemplateId,
+    },
+    auth
+  );
+}
+
+/** A file the vaults service sends, and where it goes here. `localPath` has passed validateLocalPath. */
+interface VaultsDownload {
+  /** The VM or vault that holds the file, as generateDownloadLink names it. */
+  readonly source:
+    | { readonly sourceType: "vm"; readonly depVMIDOrVaultID: string; readonly vmEntityType: "DEPLOYED_VIRTUAL_MACHINE" | "DEP_VM_BUILD_TEMPLATE" }
+    | { readonly sourceType: "vault"; readonly depVMIDOrVaultID: string };
+  readonly remoteFilePath: string;
+  readonly localPath: string;
+  readonly targetKind: TargetKind;
+  readonly targetId: string;
+}
+
+/**
+ * Opens the file the bytes go to until the download is whole. Anything already at that name, a link included, refuses
+ * the download and stays as it is: it can be another running download or the user's own file, and a link leads out of
+ * the checked folder.
+ */
+function openPartialFile(partialPath: string): number {
+  try {
+    return fs.openSync(partialPath, "wx");
+  } catch (error: unknown) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+      throw new Error(
+        `${partialPath} already exists: another download is using it, or one was cut off. Nothing was written. Remove it if it is not needed, then try again.`
+      );
+    }
+    throw error;
+  }
+}
+
+/** Starts a download in the background: a one-use link, then the bytes straight to disk. Answers with its transferId. */
+async function startVaultsDownload(
+  download: VaultsDownload,
+  auth: AuthProvider
+): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
+  const { source, remoteFilePath, localPath, targetKind, targetId } = download;
+  const family = TRANSFER_FAMILY_TOOLS[targetKind];
 
   // Concurrency and duplicate checks
   if (countActiveTransfers() >= MAX_CONCURRENT_TRANSFERS) {
     return {
-      content: [{ type: "text", text: `Too many active transfers (max ${MAX_CONCURRENT_TRANSFERS}). Use architect_deploy_transfer_status to check progress or architect_deploy_transfer_cancel to free a slot.` }],
+      content: [{ type: "text", text: `Too many active transfers (max ${MAX_CONCURRENT_TRANSFERS}). Use ${family.status} to check progress or ${family.cancel} to free a slot.` }],
       isError: true,
     };
   }
-  const duplicate = findDuplicateTransfer(localDestinationPath, "buildVM", depVMBuildTemplateId);
+  const duplicate = findDuplicateTransfer(localPath, targetKind, targetId);
   if (duplicate) {
     return {
       content: [{ type: "text", text: `A transfer is already in progress for this path. transferId: ${duplicate.transferId}` }],
@@ -1264,9 +1384,9 @@ async function handleArchitectDeployDownload(
     fileName,
     direction: "download",
     status: "in_progress",
-    targetKind: "buildVM",
-    targetId: depVMBuildTemplateId,
-    localPath: localDestinationPath,
+    targetKind,
+    targetId,
+    localPath,
     bytesTransferred: 0,
     totalBytes: 0,
     startTime: new Date().toISOString(),
@@ -1275,22 +1395,32 @@ async function handleArchitectDeployDownload(
   activeTransfers.set(transferId, state);
 
   console.error(
-    `[rogue-arena-mcp] Download [${transferId}]: buildVM=${depVMBuildTemplateId} remote=${remoteFilePath} → ${localDestinationPath}`
+    `[rogue-arena-mcp] Download [${transferId}]: ${targetKind}=${targetId} remote=${remoteFilePath} → ${localPath}`
   );
+
+  const partialPath = `${localPath}.partial`;
+  /** Set once this download has created its partial file: only then is there one to close and remove. */
+  let partialStream: fs.WriteStream | undefined;
 
   // Fire-and-forget async IIFE with top-level catch
   (async () => {
-    // Step 1: Generate download link
+    // Step 1: Claim the partial file, before the one-use link is spent. It avoids clobbering an existing file on failure
+    const localDir = path.dirname(localPath);
+    if (!fs.existsSync(localDir)) {
+      fs.mkdirSync(localDir, { recursive: true });
+    }
+    const writeStream = fs.createWriteStream(partialPath, { fd: openPartialFile(partialPath) });
+    partialStream = writeStream;
+
+    // Step 2: Generate download link
     const generateRes = await fetch(`${vaultsUrl}/vaults/generateDownloadLink`, {
       method: "POST",
       headers: authHeaders,
       signal: abortController.signal,
       body: JSON.stringify({
-        sourceType: "vm",
-        depVMIDOrVaultID: depVMBuildTemplateId,
+        ...source,
         fullPathToFile: remoteFilePath,
         fileSizeBytes: 0,
-        vmEntityType: "DEP_VM_BUILD_TEMPLATE",
       }),
     });
 
@@ -1304,7 +1434,7 @@ async function handleArchitectDeployDownload(
 
     console.error(`[rogue-arena-mcp] Download [${transferId}]: link generated, downloadID=${downloadID}`);
 
-    // Step 2: Fetch the download
+    // Step 3: Fetch the download
     const fetchRes = await fetch(`${vaultsUrl}/vaults/fetchDownload`, {
       method: "POST",
       headers: authHeaders,
@@ -1327,16 +1457,7 @@ async function handleArchitectDeployDownload(
       state.totalBytes = parseInt(contentLength, 10) || 0;
     }
 
-    // Step 3: Stream to disk via temp file — avoids clobbering existing file on failure
-    const localDir = path.dirname(localDestinationPath);
-    if (!fs.existsSync(localDir)) {
-      fs.mkdirSync(localDir, { recursive: true });
-    }
-
-    const tempPath = localDestinationPath + ".partial";
-    const writeStream = fs.createWriteStream(tempPath);
-    state._writeStream = writeStream;
-
+    // Step 4: Stream to disk
     // Counting transform — updates bytesTransferred on each chunk
     const counter = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
@@ -1350,10 +1471,10 @@ async function handleArchitectDeployDownload(
     await pipeline(readable, counter, writeStream);
 
     // Atomically promote temp file to final destination
-    fs.renameSync(tempPath, localDestinationPath);
+    fs.renameSync(partialPath, localPath);
 
     console.error(
-      `[rogue-arena-mcp] Download complete [${transferId}]: ${state.bytesTransferred} bytes → ${localDestinationPath}`
+      `[rogue-arena-mcp] Download complete [${transferId}]: ${state.bytesTransferred} bytes → ${localPath}`
     );
     finishTransfer(state, "completed");
   })().catch((err: Error) => {
@@ -1363,14 +1484,10 @@ async function handleArchitectDeployDownload(
     );
 
     // Clean up write stream and temp file
-    if (state._writeStream) {
-      state._writeStream.destroy();
-    }
-
-    const tempPath = localDestinationPath + ".partial";
-    if (fs.existsSync(tempPath)) {
+    partialStream?.destroy();
+    if (partialStream && fs.existsSync(partialPath)) {
       try {
-        fs.unlinkSync(tempPath);
+        fs.unlinkSync(partialPath);
       } catch (unlinkErr) {
         console.error(`[rogue-arena-mcp] Failed to delete temp file: ${unlinkErr}`);
       }
@@ -1387,7 +1504,7 @@ async function handleArchitectDeployDownload(
           {
             transferId,
             fileName,
-            message: "Download started. Use architect_deploy_transfer_status to poll progress.",
+            message: `Download started. Use ${family.status} to poll progress.`,
           },
           null,
           2
@@ -1406,167 +1523,72 @@ async function handleActiveDeploymentDownload(
     return { content: [{ type: "text", text: parsed.error }], isError: true };
   }
   const { depVMId, remoteFilePath } = parsed.data;
-  const localDestinationPath = validateLocalPath(parsed.data.localDestinationPath, "write");
-
-  // Concurrency and duplicate checks
-  if (countActiveTransfers() >= MAX_CONCURRENT_TRANSFERS) {
-    return {
-      content: [{ type: "text", text: `Too many active transfers (max ${MAX_CONCURRENT_TRANSFERS}). Use deployment_transfer_status to check progress or deployment_transfer_cancel to free a slot.` }],
-      isError: true,
-    };
-  }
-  const duplicate = findDuplicateTransfer(localDestinationPath, "vm", depVMId);
-  if (duplicate) {
-    return {
-      content: [{ type: "text", text: `A transfer is already in progress for this path. transferId: ${duplicate.transferId}` }],
-      isError: true,
-    };
-  }
-
-  const vaultsUrl =
-    process.env.ROGUE_VAULTS_URL ?? process.env.ROGUE_HUB_URL ?? "https://arena.roguelabs.io";
-  const authHeaders = await auth.getHeaders();
-  const fileName = remoteFilePath.split(/[/\\]/).pop()!;
-
-  // Create transfer state
-  const transferId = randomUUID();
-  const abortController = new AbortController();
-  const state: TransferState = {
-    transferId,
-    fileName,
-    direction: "download",
-    status: "in_progress",
-    targetKind: "vm",
-    targetId: depVMId,
-    localPath: localDestinationPath,
-    bytesTransferred: 0,
-    totalBytes: 0,
-    startTime: new Date().toISOString(),
-    _abortController: abortController,
-  };
-  activeTransfers.set(transferId, state);
-
-  console.error(
-    `[rogue-arena-mcp] Download [${transferId}]: depVM=${depVMId} remote=${remoteFilePath} → ${localDestinationPath}`
+  return startVaultsDownload(
+    {
+      source: { sourceType: "vm", depVMIDOrVaultID: depVMId, vmEntityType: "DEPLOYED_VIRTUAL_MACHINE" },
+      remoteFilePath,
+      localPath: validateLocalPath(parsed.data.localDestinationPath, "write"),
+      targetKind: "vm",
+      targetId: depVMId,
+    },
+    auth
   );
+}
 
-  // Fire-and-forget async IIFE with top-level catch
-  (async () => {
-    // Step 1: Generate download link
-    const generateRes = await fetch(`${vaultsUrl}/vaults/generateDownloadLink`, {
-      method: "POST",
-      headers: authHeaders,
-      signal: abortController.signal,
-      body: JSON.stringify({
-        sourceType: "vm",
-        depVMIDOrVaultID: depVMId,
-        fullPathToFile: remoteFilePath,
-        fileSizeBytes: 0,
-        vmEntityType: "DEPLOYED_VIRTUAL_MACHINE",
-      }),
-    });
+/** The hub's codes for a plugin that does not exist and for one the caller may not use. Both get one answer, so it never says which. */
+const PLUGIN_HIDDEN_CODES: readonly (string | undefined)[] = ["PLUGIN_DEPENDENCY_NOT_FOUND", "PLUGIN_USE_DENIED"];
 
-    if (!generateRes.ok) {
-      const failure = describeHubFailure(generateRes.status, await generateRes.text(), { loginCommand: auth.loginCommand });
-      throw new Error(`Could not start the download of '${remoteFilePath}': ${failure}`);
-    }
+const PluginVaultSchema = z.object({ vaultId: z.string().min(1) });
 
-    const generateBody = (await generateRes.json()) as { downloadID: string };
-    const downloadID = generateBody.downloadID;
+/** The hub's listing checks that the caller may use the plugin, records the call and names the vault; the vault then finds the file by its own path. */
+async function handlePluginVaultDownload(
+  args: Record<string, unknown>,
+  auth: AuthProvider,
+  hub: HubClient | null
+): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
+  const parsed = parseInput(PluginVaultDownloadSchema, args);
+  if (!parsed.success) {
+    return { content: [{ type: "text", text: parsed.error }], isError: true };
+  }
+  const { pluginId, vaultFilePath } = parsed.data;
+  const localPath = validateLocalPath(parsed.data.localFilePath, "write");
+  if (hub === null) {
+    return {
+      content: [{ type: "text", text: "plugin_dev_download_vault_file needs a hub connection to find the plugin's vault. Nothing was downloaded." }],
+      isError: true,
+    };
+  }
 
-    console.error(`[rogue-arena-mcp] Download [${transferId}]: link generated, downloadID=${downloadID}`);
+  const listing = await hub.executePluginDevTool("plugin_dev_list_vault_files", { pluginId });
+  if (!listing.success) {
+    const refusal: ToolAnswer = PLUGIN_HIDDEN_CODES.includes(listing.code)
+      ? {
+          success: false,
+          error: `No plugin ${pluginId} was found that you can use. Check the id with plugin_dev_list.`,
+          kind: "not_found",
+          code: "PLUGIN_NOT_FOUND",
+        }
+      : listing;
+    return { content: [{ type: "text", text: toolRefusalText("plugin_dev_download_vault_file", refusal) }], isError: true };
+  }
+  const vault = PluginVaultSchema.safeParse(listing.data);
+  if (!vault.success) {
+    return {
+      content: [{ type: "text", text: "plugin_dev_list_vault_files answered in a form this client cannot read. Nothing was downloaded." }],
+      isError: true,
+    };
+  }
 
-    // Step 2: Fetch the download
-    const fetchRes = await fetch(`${vaultsUrl}/vaults/fetchDownload`, {
-      method: "POST",
-      headers: authHeaders,
-      signal: abortController.signal,
-      body: JSON.stringify({ downloadID }),
-    });
-
-    if (!fetchRes.ok) {
-      const failure = describeHubFailure(fetchRes.status, await fetchRes.text(), { loginCommand: auth.loginCommand });
-      throw new Error(`Could not fetch '${remoteFilePath}': ${failure}`);
-    }
-
-    if (!fetchRes.body) {
-      throw new Error("Empty response body from download endpoint");
-    }
-
-    // Read Content-Length if available
-    const contentLength = fetchRes.headers.get("content-length");
-    if (contentLength) {
-      state.totalBytes = parseInt(contentLength, 10) || 0;
-    }
-
-    // Step 3: Stream to disk via temp file — avoids clobbering existing file on failure
-    const localDir = path.dirname(localDestinationPath);
-    if (!fs.existsSync(localDir)) {
-      fs.mkdirSync(localDir, { recursive: true });
-    }
-
-    const tempPath = localDestinationPath + ".partial";
-    const writeStream = fs.createWriteStream(tempPath);
-    state._writeStream = writeStream;
-
-    // Counting transform — updates bytesTransferred on each chunk
-    const counter = new Transform({
-      transform(chunk: Buffer, _encoding, callback) {
-        state.bytesTransferred += chunk.length;
-        callback(null, chunk);
-      },
-    });
-
-    const readable = Readable.fromWeb(fetchRes.body as import("node:stream/web").ReadableStream);
-
-    await pipeline(readable, counter, writeStream);
-
-    // Atomically promote temp file to final destination
-    fs.renameSync(tempPath, localDestinationPath);
-
-    console.error(
-      `[rogue-arena-mcp] Download complete [${transferId}]: ${state.bytesTransferred} bytes → ${localDestinationPath}`
-    );
-    finishTransfer(state, "completed");
-  })().catch((err: Error) => {
-    const isAbort = err.name === "AbortError";
-    console.error(
-      `[rogue-arena-mcp] Download ${isAbort ? "cancelled" : "failed"} [${transferId}]: ${err.message}`
-    );
-
-    // Clean up write stream and temp file
-    if (state._writeStream) {
-      state._writeStream.destroy();
-    }
-
-    const tempPath = localDestinationPath + ".partial";
-    if (fs.existsSync(tempPath)) {
-      try {
-        fs.unlinkSync(tempPath);
-      } catch (unlinkErr) {
-        console.error(`[rogue-arena-mcp] Failed to delete temp file: ${unlinkErr}`);
-      }
-    }
-
-    finishTransfer(state, isAbort ? "cancelled" : "failed", isAbort ? "Transfer cancelled" : err.message);
-  });
-
-  return {
-    content: [
-      {
-        type: "text",
-        text: JSON.stringify(
-          {
-            transferId,
-            fileName,
-            message: "Download started. Use deployment_transfer_status to poll progress.",
-          },
-          null,
-          2
-        ),
-      },
-    ],
-  };
+  return startVaultsDownload(
+    {
+      source: { sourceType: "vault", depVMIDOrVaultID: vault.data.vaultId },
+      remoteFilePath: vaultFilePath,
+      localPath,
+      targetKind: "pluginVault",
+      targetId: pluginId,
+    },
+    auth
+  );
 }
 
 function handleTransferStatus(

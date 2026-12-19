@@ -86,7 +86,7 @@ rogue-mcp serve     # Start the MCP server (your agent does this automatically)
 
 ## File Access
 
-Upload and download tools can read/write files on your local machine. Claude Code prompts you before each file operation. The server blocks access to sensitive directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, etc.) as a safety net.
+Upload and download tools can read/write files on your local machine. Claude Code prompts you before each file operation. The server blocks access to sensitive directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, etc.) and to the files a shell or login runs (`~/.zshrc`, `~/.profile`, `~/Library/LaunchAgents`, etc.) as a safety net. Downloads cannot write inside any repository's `.git` folder either.
 
 ## Environment Variables
 

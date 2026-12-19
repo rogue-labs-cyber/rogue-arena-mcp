@@ -2,6 +2,7 @@ import { DetailedError, Upload } from "tus-js-client";
 import * as fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { AuthProvider } from "./auth.js";
+import { certificationUploadMessage } from "./hub-errors.js";
 
 /**
  * One PATCH per 8 MiB. The gateway buffers each chunk's body, so the upstream checks the bearer only once the whole
@@ -46,7 +47,6 @@ export interface TransferState {
   _abortController?: AbortController;
   _capacityRetry?:   NodeJS.Timeout;
   _tusUpload?:       Upload;
-  _writeStream?:     fs.WriteStream;
 }
 
 export const activeTransfers = new Map<string, TransferState>();
@@ -65,7 +65,6 @@ export function finishTransfer(
   state.waitingForSlot = undefined;
   if (state._capacityRetry) clearTimeout(state._capacityRetry);
   state._capacityRetry = undefined;
-  state._writeStream = undefined;
   // Cleanup only: it never keeps the process alive on its own.
   setTimeout(() => activeTransfers.delete(state.transferId), TRANSFER_CLEANUP_MS).unref();
 }
@@ -257,10 +256,14 @@ export function startTusUpload(params: StartTusUploadParams): TusUploadHandle {
         }, capacityRetryMs);
         return;
       }
+      const refusal = err instanceof DetailedError && err.originalResponse?.getStatus() === 403
+        ? certificationUploadMessage(err.originalResponse.getBody())
+        : undefined;
+      const message = refusal ?? err.message;
       console.error(
-        `[rogue-arena-mcp] Upload failed [${transferId}]: ${err.message}`
+        `[rogue-arena-mcp] Upload failed [${transferId}]: ${message}`
       );
-      finishTransfer(state, "failed", err.message);
+      finishTransfer(state, "failed", message);
       // Retries are spent: end it on the server too, so the server does not hold it as running until its bytes
       // expire. An upload the server already refused or discarded answers 404, and a finished one stays finished.
       upload.abort(true).catch((abortErr: unknown) => {

@@ -20,6 +20,8 @@ const ErrorEnvelopeSchema = z.object({
   error: z.string().optional().catch(undefined),
   message: z.string().optional().catch(undefined),
   error_msg: z.string().optional().catch(undefined),
+  // The public client has no private DTO dependency. Only this exact Vaults refusal changes upload status text.
+  code: z.literal("CERTIFICATION_FILE_TRANSFERS_DISABLED").optional().catch(undefined),
 });
 
 /** A non-2xx answer from the hub (or the vaults service behind the same gateway). */
@@ -49,16 +51,27 @@ function capped(text: string): string {
   return text.length > RAW_BODY_MAX_CHARS ? `${text.slice(0, RAW_BODY_MAX_CHARS)}… (truncated)` : text;
 }
 
-function envelopeMessage(body: string): string | undefined {
+function parseEnvelope(body: string) {
   try {
-    const parsed = ErrorEnvelopeSchema.safeParse(JSON.parse(body));
-    if (!parsed.success) return undefined;
-    const { errorMessage, error, message, error_msg } = parsed.data;
-    const text = printable(errorMessage ?? error ?? message ?? error_msg ?? "");
-    return text === "" ? undefined : text;
+    return ErrorEnvelopeSchema.safeParse(JSON.parse(body)).data;
   } catch {
     return undefined;
   }
+}
+
+function envelopeMessage(body: string): string | undefined {
+  const parsed = parseEnvelope(body);
+  if (!parsed) return undefined;
+  const { errorMessage, error, message, error_msg } = parsed;
+  const text = printable(errorMessage ?? error ?? message ?? error_msg ?? "");
+  return text === "" ? undefined : text;
+}
+
+/** TUS supplies its refusal in message. Any other failure keeps its original transport diagnostic. */
+export function certificationUploadMessage(body: string): string | undefined {
+  const parsed = parseEnvelope(body);
+  if (parsed?.code === undefined) return undefined;
+  return printable(parsed.message ?? "") || undefined;
 }
 
 /**

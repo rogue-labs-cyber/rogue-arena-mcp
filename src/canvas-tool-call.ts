@@ -1,4 +1,4 @@
-import type { HubClient } from "./hub-client.js";
+import type { HubClient, ToolCallOptions } from "./hub-client.js";
 import { HubRequestError } from "./hub-errors.js";
 import type { Session } from "./session.js";
 import type { ToolAnswer } from "./tool-answer.js";
@@ -17,11 +17,12 @@ export async function callCanvasCategoryTool(
   session: Pick<Session, "currentCanvas">,
   name: string,
   args: Record<string, unknown>,
+  options?: ToolCallOptions,
 ): Promise<ToolAnswer> {
   const canvasVersionId = session.currentCanvas();
-  if (canvasVersionId) return hub.executeTool(name, canvasVersionId, args);
+  if (canvasVersionId) return hub.executeTool(name, canvasVersionId, args, options);
   try {
-    const result = await hub.executeTool(name, null, args);
+    const result = await hub.executeTool(name, null, args, options);
     return result.success ? result : { ...result, error: `${result.error ?? `Tool ${name} failed.`} ${NO_CANVAS_HINT}` };
   } catch (err) {
     // A hub from before account tools refuses any call without a canvas (400).

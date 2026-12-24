@@ -432,7 +432,7 @@ async function main() {
   }));
 
   // Handle CallTool
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const { name, arguments: args } = request.params;
     const callArgs = (args ?? {}) as Record<string, unknown>;
 
@@ -493,7 +493,7 @@ async function main() {
     const toolSchema = allCallableTools.get(name);
     if (toolSchema && toolSchema.category === "PLUGIN_DEV") {
       try {
-        return toolAnswerResponse(name, await hub.executePluginDevTool(name, callArgs));
+        return toolAnswerResponse(name, await hub.executePluginDevTool(name, callArgs, { signal }));
       } catch (err) {
         return {
           content: [
@@ -510,7 +510,7 @@ async function main() {
     // Active deployment tools — no canvas required
     if (toolSchema && toolSchema.category === "ACTIVE_DEPLOYMENT") {
       try {
-        const result = await hub.executeActiveDeploymentTool(name, callArgs);
+        const result = await hub.executeActiveDeploymentTool(name, callArgs, { signal });
         if (!result.success) return toolAnswerResponse(name, result);
 
         const screenshotResponse = await tryBuildScreenshotResponse(name, result.data);
@@ -531,7 +531,7 @@ async function main() {
     }
 
     try {
-      return toolAnswerResponse(name, await callCanvasCategoryTool(hub, session, name, callArgs));
+      return toolAnswerResponse(name, await callCanvasCategoryTool(hub, session, name, callArgs, { signal }));
     } catch (err) {
       return {
         content: [
@@ -691,7 +691,7 @@ async function startDegradedServer(): Promise<void> {
     tools: listedTools,
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const { name, arguments: args } = request.params;
     const callArgs = (args ?? {}) as Record<string, unknown>;
 
@@ -744,11 +744,11 @@ async function startDegradedServer(): Promise<void> {
         try {
           let result;
           if (toolSchema.category === "PLUGIN_DEV") {
-            result = await recoveredHub.executePluginDevTool(name, callArgs);
+            result = await recoveredHub.executePluginDevTool(name, callArgs, { signal });
           } else if (toolSchema.category === "ACTIVE_DEPLOYMENT") {
-            result = await recoveredHub.executeActiveDeploymentTool(name, callArgs);
+            result = await recoveredHub.executeActiveDeploymentTool(name, callArgs, { signal });
           } else {
-            result = await callCanvasCategoryTool(recoveredHub, recoveredSession, name, callArgs);
+            result = await callCanvasCategoryTool(recoveredHub, recoveredSession, name, callArgs, { signal });
           }
 
           if (!result.success) return toolAnswerResponse(name, result);
